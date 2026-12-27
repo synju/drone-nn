@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Builds lock.so next to this file. Needs gcc, wayland and wayland-protocols.
+set -euo pipefail
+cd "$(dirname "$0")"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+from=/usr/share/wayland-protocols/unstable
+for pair in constraints:pointer-constraints relative:relative-pointer; do
+  short="${pair%%:*}" long="${pair##*:}"
+  wayland-scanner client-header "$from/$long/$long-unstable-v1.xml" "$work/$short.h"
+  wayland-scanner private-code "$from/$long/$long-unstable-v1.xml" "$work/$short.c"
+done
+gcc -O2 -Wall -shared -fPIC -I"$work" lock.c "$work/constraints.c" "$work/relative.c" -lwayland-client -o lock.new
+mv lock.new lock.so         # an app that is running keeps the old one

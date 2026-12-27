@@ -1,0 +1,11 @@
+# Made from the rest, see README.md
+/shuffled/
+/nice_rooms/
+/flying/build/
+/models/backups/
+__pycache__/
+.venv/
+*.so
+
+# Blender's own backups
+*.blend[0-9]

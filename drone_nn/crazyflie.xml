@@ -1,0 +1,353 @@
+<!-- Crazyflie 2 with four separate motors and a Bitcraze AI-deck camera underneath
+     with a Flow deck (downward laser) below it, and 3D distance sensors on all six sides:
+     five on a deck of our own on top, one underneath. Two small white LEDs light the way
+     ahead and the ground below in the dark.
+
+     The drone's meshes, mass and inertia come from MuJoCo Menagerie's bitcraze_crazyflie_2 model
+     (assets/bitcraze_crazyflie_2, MIT license), which is left untouched. That model
+     drives the drone with one combined thrust and three body moments whose limits are
+     placeholders, so this file defines the four real motors instead.
+
+     Body frame: +x forward, +y left, +z up.
+     Motor order and spin (seen from above), as on the real Crazyflie:
+       m1 front right, counterclockwise     m2 rear right, clockwise
+       m3 rear left,   counterclockwise     m4 front left, clockwise
+     A propeller turns the body the opposite way: counterclockwise motors yaw it
+     clockwise (negative z torque). 0.00516 m is the torque per newton of thrust, from
+     the firmware for the thrust upgrade kit. What limits the motors is in hardware.py. -->
+<mujoco model="drone-nn">
+  <compiler inertiafromgeom="false" autolimits="true"
+            meshdir="../assets/bitcraze_crazyflie_2/assets"/>
+  <option timestep="0.002" integrator="implicitfast"/>
+  <statistic extent="2" center="0 0 1" meansize="0.05"/>
+
+  <visual>
+    <global offwidth="800" offheight="560"/>
+    <map znear="0.004" zfar="40"/>
+    <quality shadowsize="2048"/>
+    <headlight diffuse="0.45 0.45 0.45" ambient="0.35 0.35 0.35" specular="0 0 0"/>
+    <rgba haze="0.55 0.68 0.8 1"/>
+  </visual>
+
+  <default>
+    <default class="visual">
+      <geom type="mesh" group="2" contype="0" conaffinity="0"/>
+    </default>
+    <!-- What can hit things. Hidden: group 3. -->
+    <default class="collision">
+      <geom group="3"/>
+    </default>
+    <default class="deck_part">
+      <geom group="2" contype="0" conaffinity="0"/>
+    </default>
+    <default class="obstacle">
+      <geom material="obstacle"/>
+    </default>
+    <default class="motor">
+      <motor ctrlrange="0 0.3"/>
+    </default>
+  </default>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.55 0.7 0.85" rgb2="0.2 0.35 0.55"
+             width="256" height="1536"/>
+    <texture name="grid" type="2d" builtin="checker" mark="edge" width="300" height="300"
+             rgb1="0.30 0.34 0.38" rgb2="0.25 0.29 0.33" markrgb="0.6 0.65 0.7"/>
+    <material name="grid" texture="grid" texuniform="true" texrepeat="1 1"/>
+    <material name="target" rgba="1 0.45 0.1 0.45" emission="0.6"/>
+
+    <material name="polished_plastic" rgba="0.631 0.659 0.678 1"/>
+    <material name="polished_gold" rgba="0.969 0.878 0.6 1"/>
+    <material name="medium_gloss_plastic" rgba="0.109 0.184 0.0 1"/>
+    <material name="propeller_plastic" rgba="0.792 0.820 0.933 1"/>
+    <material name="white" rgba="1 1 1 1"/>
+    <material name="body_frame_plastic" rgba="0.102 0.102 0.102 1"/>
+    <material name="burnished_chrome" rgba="0.898 0.898 0.898 1"/>
+    <material name="deck_board" rgba="0.05 0.09 0.07 1"/>
+    <material name="chip" rgba="0.04 0.04 0.04 1"/>
+    <material name="flex_cable" rgba="0.55 0.3 0.08 1"/>
+    <material name="laser" rgba="0.8 0.15 0.1 1" emission="0.4"/>
+    <material name="led" rgba="0.95 0.85 0.45 1"/>
+    <material name="obstacle" rgba="0.55 0.5 0.42 1"/>
+    <material name="lens" rgba="0.1 0.2 0.35 1" specular="1" shininess="1"/>
+
+    <mesh name="cf2_0" file="cf2_0.obj"/>
+    <mesh name="cf2_1" file="cf2_1.obj"/>
+    <mesh name="cf2_2" file="cf2_2.obj"/>
+    <mesh name="cf2_3" file="cf2_3.obj"/>
+    <mesh name="cf2_4" file="cf2_4.obj"/>
+    <mesh name="cf2_5" file="cf2_5.obj"/>
+    <mesh name="cf2_6" file="cf2_6.obj"/>
+    <mesh name="cf2_collision_0" file="cf2_collision_0.obj"/>
+    <mesh name="cf2_collision_1" file="cf2_collision_1.obj"/>
+    <mesh name="cf2_collision_2" file="cf2_collision_2.obj"/>
+    <mesh name="cf2_collision_3" file="cf2_collision_3.obj"/>
+    <mesh name="cf2_collision_4" file="cf2_collision_4.obj"/>
+    <mesh name="cf2_collision_5" file="cf2_collision_5.obj"/>
+    <mesh name="cf2_collision_6" file="cf2_collision_6.obj"/>
+    <mesh name="cf2_collision_7" file="cf2_collision_7.obj"/>
+    <mesh name="cf2_collision_8" file="cf2_collision_8.obj"/>
+    <mesh name="cf2_collision_9" file="cf2_collision_9.obj"/>
+    <mesh name="cf2_collision_10" file="cf2_collision_10.obj"/>
+    <mesh name="cf2_collision_11" file="cf2_collision_11.obj"/>
+    <mesh name="cf2_collision_12" file="cf2_collision_12.obj"/>
+    <mesh name="cf2_collision_13" file="cf2_collision_13.obj"/>
+    <mesh name="cf2_collision_14" file="cf2_collision_14.obj"/>
+    <mesh name="cf2_collision_15" file="cf2_collision_15.obj"/>
+    <mesh name="cf2_collision_16" file="cf2_collision_16.obj"/>
+    <mesh name="cf2_collision_17" file="cf2_collision_17.obj"/>
+    <mesh name="cf2_collision_18" file="cf2_collision_18.obj"/>
+    <mesh name="cf2_collision_19" file="cf2_collision_19.obj"/>
+    <mesh name="cf2_collision_20" file="cf2_collision_20.obj"/>
+    <mesh name="cf2_collision_21" file="cf2_collision_21.obj"/>
+    <mesh name="cf2_collision_22" file="cf2_collision_22.obj"/>
+    <mesh name="cf2_collision_23" file="cf2_collision_23.obj"/>
+    <mesh name="cf2_collision_24" file="cf2_collision_24.obj"/>
+    <mesh name="cf2_collision_25" file="cf2_collision_25.obj"/>
+    <mesh name="cf2_collision_26" file="cf2_collision_26.obj"/>
+    <mesh name="cf2_collision_27" file="cf2_collision_27.obj"/>
+    <mesh name="cf2_collision_28" file="cf2_collision_28.obj"/>
+    <mesh name="cf2_collision_29" file="cf2_collision_29.obj"/>
+    <mesh name="cf2_collision_30" file="cf2_collision_30.obj"/>
+    <mesh name="cf2_collision_31" file="cf2_collision_31.obj"/>
+  </asset>
+
+  <worldbody>
+    <geom name="floor" type="plane" size="0 0 0.05" material="grid"/>
+
+    <body name="target" mocap="true" pos="0 0 1">
+      <!-- Group 1, so the laser sensors pass through it. -->
+      <geom name="target" type="sphere" size="0.05" material="target" group="1"
+            contype="0" conaffinity="0"/>
+    </body>
+
+    <!-- Obstacles. They wait far below the ground; flight.py moves some of them into
+         each flight. Pillars reach above the highest target; boxes can be flown over. -->
+    <body name="obstacle0" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="cylinder" size="0.05 1.75"/>
+    </body>
+    <body name="obstacle1" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="cylinder" size="0.07 1.75"/>
+    </body>
+    <body name="obstacle2" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="cylinder" size="0.09 1.75"/>
+    </body>
+    <body name="obstacle3" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="cylinder" size="0.11 1.75"/>
+    </body>
+    <body name="obstacle4" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="cylinder" size="0.13 1.75"/>
+    </body>
+    <body name="obstacle5" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="cylinder" size="0.15 1.75"/>
+    </body>
+    <body name="obstacle6" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="box" size="0.15 0.15 0.25"/>
+    </body>
+    <body name="obstacle7" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="box" size="0.2 0.3 0.4"/>
+    </body>
+    <body name="obstacle8" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="box" size="0.3 0.2 0.6"/>
+    </body>
+    <body name="obstacle9" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="box" size="0.25 0.25 0.75"/>
+    </body>
+    <body name="obstacle10" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="box" size="0.4 0.2 0.5"/>
+    </body>
+    <body name="obstacle11" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="box" size="0.15 0.35 0.9"/>
+    </body>
+
+    <body name="drone" pos="0 0 1">
+      <freejoint name="drone"/>
+      <!-- With the thrust upgrade kit: 32.5 g is the firmware's mass, the inertia was
+           measured in flight (learnsyslab/drone-models, cf2x_T350). -->
+      <inertial pos="0 0 0" mass="0.0325" diaginertia="1.57e-5 1.71e-5 3.0e-5"/>
+      <light name="sun" directional="true" mode="trackcom" pos="-0.6 -0.4 3"
+             dir="0.2 0.13 -1" diffuse="0.6 0.6 0.6" specular="0.2 0.2 0.2"/>
+
+      <!-- The vendor's model has its front along y, so every mesh of it is turned 90
+           degrees here to face x: battery lengthways, pin rows matching the decks'. -->
+      <!-- The vendor's 32 convex parts, plus discs for the kit's 51 mm propellers (the
+           vendor's are 46 mm, and still the ones drawn). The decks add a box each. -->
+      <geom class="collision" type="cylinder" size="0.0255 0.0015" pos="0.0325 -0.0325 0.013"/>
+      <geom class="collision" type="cylinder" size="0.0255 0.0015" pos="-0.0325 -0.0325 0.013"/>
+      <geom class="collision" type="cylinder" size="0.0255 0.0015" pos="-0.0325 0.0325 0.013"/>
+      <geom class="collision" type="cylinder" size="0.0255 0.0015" pos="0.0325 0.0325 0.013"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_0" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_1" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_2" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_3" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_4" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_5" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_6" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_7" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_8" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_9" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_10" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_11" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_12" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_13" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_14" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_15" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_16" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_17" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_18" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_19" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_20" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_21" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_22" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_23" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_24" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_25" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_26" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_27" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_28" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_29" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_30" quat="0.7071068 0 0 -0.7071068"/>
+      <geom class="collision" type="mesh" mesh="cf2_collision_31" quat="0.7071068 0 0 -0.7071068"/>
+
+      <geom class="visual" mesh="cf2_0" quat="0.7071068 0 0 -0.7071068" material="propeller_plastic"/>
+      <geom class="visual" mesh="cf2_1" quat="0.7071068 0 0 -0.7071068" material="medium_gloss_plastic"/>
+      <geom class="visual" mesh="cf2_2" quat="0.7071068 0 0 -0.7071068" material="polished_gold"/>
+      <geom class="visual" mesh="cf2_3" quat="0.7071068 0 0 -0.7071068" material="polished_plastic"/>
+      <geom class="visual" mesh="cf2_4" quat="0.7071068 0 0 -0.7071068" material="burnished_chrome"/>
+      <geom class="visual" mesh="cf2_5" quat="0.7071068 0 0 -0.7071068" material="body_frame_plastic"/>
+      <geom class="visual" mesh="cf2_6" quat="0.7071068 0 0 -0.7071068" material="white"/>
+
+      <!-- Bitcraze AI-deck 1.1, fitted underneath: 52 x 30 x 8 mm, 4.4 g with its
+           camera. Lengthways and sideways it is placed from the datasheet's drawing:
+           its pin rows line up with the drone's, which puts the 45.4 mm board 3.5 mm
+           behind centre. The height is an estimate, to a millimetre or two. The inertia
+           is that of an even 4.4 g box. It hangs clear of the ground on the drone's feet. -->
+      <body name="ai_deck" pos="0 0 -0.004">
+        <inertial pos="-0.0035 0 0" mass="0.0044"
+                  diaginertia="3.5347e-7 1.0149e-6 1.3215e-6"/>
+        <geom class="collision" type="box" size="0.026 0.015 0.004"/>
+        <geom class="deck_part" type="box" size="0.0227 0.0143 0.0008" pos="-0.0035 0 0.0032"
+              material="deck_board"/>
+        <geom class="deck_part" type="box" size="0.007 0.0051 0.0012" pos="-0.0191 0 0.0012"
+              material="burnished_chrome"/>
+        <geom class="deck_part" type="box" size="0.0036 0.0036 0.0008" pos="0.0026 0.0014 0.0016"
+              material="chip"/>
+        <!-- Himax HM01B0 camera module (7.5 x 5 mm) at the front edge. -->
+        <geom class="deck_part" type="box" size="0.0012 0.00375 0.0025" pos="0.0234 0 0"
+              material="chip"/>
+        <geom class="deck_part" type="cylinder" size="0.0016 0.0005" pos="0.0251 0 0"
+              zaxis="1 0 0" material="lens"/>
+        <!-- What holds it: a soft black block against the board's edge, and the flex cable under
+             the board. Only drawn. -->
+        <geom class="deck_part" type="box" size="0.0021 0.0032 0.0018" pos="0.0205 0 0.0010"
+              material="chip"/>
+        <geom class="deck_part" type="box" size="0.0040 0.0022 0.00015" pos="0.0162 0 0.00235"
+              material="flex_cable"/>
+        <!-- 87 degrees both ways on a square image, as the datasheet gives. MuJoCo
+             cameras look along their own -z: x is right (body -y), y is up. -->
+        <camera name="front" pos="0.0258 0 0" xyaxes="0 -1 0 0 0 1" fovy="87"/>
+      </body>
+
+      <!-- Bitcraze Flow deck v2, below the AI-deck: 21 x 28 x 4 mm, 1.6 g, with one
+           VL53L1x laser facing down. Its other sensor measures speed: see Estimate in
+           hardware.py. Its pin rows line up with the drone's (datasheet drawing). The
+           height, and where the laser sits on it, are estimates. The inertia is that of
+           an even 1.6 g box. -->
+      <body name="flow_deck" pos="0 0 -0.0101">
+        <inertial pos="0 0 0" mass="0.0016"
+                  diaginertia="1.0667e-7 6.0933e-8 1.6333e-7"/>
+        <geom class="collision" type="box" size="0.0105 0.014 0.002"/>
+        <geom class="deck_part" type="box" size="0.0105 0.014 0.0008" pos="0 0 0.001"
+              material="deck_board"/>
+        <geom class="deck_part" type="box" size="0.00245 0.00125 0.0008" pos="0.006 0 -0.0006"
+              material="laser"/>
+        <geom class="deck_part" type="box" size="0.003 0.003 0.0009" pos="-0.004 0 -0.0007"
+              material="chip"/>
+        <!-- Header strips joining it to the AI-deck above. -->
+        <geom class="deck_part" type="box" size="0.009 0.0009 0.00335" pos="0 0.011 0.00515"
+              material="chip"/>
+        <geom class="deck_part" type="box" size="0.009 0.0009 0.00335" pos="0 -0.011 0.00515"
+              material="chip"/>
+        <site name="range_down" pos="0.006 0 -0.0014" group="5"/>
+      </body>
+
+      <!-- Our own 3D sensor deck, on top, in place of the Multi-ranger: a plus-shaped board of
+           42 x 42 x 6 mm with five VL53L5CX sensors (front, back, left, right, up), each a
+           picture of 8 x 8 distances, 45 degrees wide. The arms bring the sensors out far
+           enough that no propeller is in view. It does not exist yet, so its mass is an
+           estimate; the inertia is that of an even box. The pictures are made in flight.py. -->
+      <body name="depth_deck" pos="0 0 0.0165">
+        <inertial pos="0 0 0.001" mass="0.003"
+                  diaginertia="3.3e-7 3.3e-7 6.4e-7"/>
+        <geom class="collision" type="box" size="0.021 0.0065 0.0028" pos="0 0 0.0022"/>
+        <geom class="collision" type="box" size="0.0065 0.021 0.0028" pos="0 0 0.0022"/>
+        <geom class="collision" type="box" size="0.0115 0.0115 0.0022" pos="0 0 0.0016"/>
+        <geom class="deck_part" type="box" size="0.0194 0.0052 0.0005" material="deck_board"/>
+        <geom class="deck_part" type="box" size="0.0052 0.0194 0.0005" material="deck_board"/>
+        <geom class="deck_part" type="box" size="0.0115 0.0115 0.0005" material="deck_board"/>
+        <geom class="deck_part" type="box" size="0.00075 0.0032 0.0015" pos="0.0202 0 0.003"
+              material="laser"/>
+        <geom class="deck_part" type="box" size="0.00075 0.0032 0.0015" pos="-0.0202 0 0.003"
+              material="laser"/>
+        <geom class="deck_part" type="box" size="0.0032 0.00075 0.0015" pos="0 0.0202 0.003"
+              material="laser"/>
+        <geom class="deck_part" type="box" size="0.0032 0.00075 0.0015" pos="0 -0.0202 0.003"
+              material="laser"/>
+        <geom class="deck_part" type="box" size="0.0015 0.0032 0.00075" pos="-0.002 0 0.0012"
+              material="laser"/>
+        <site name="depth_front" pos="0.021 0 0.003" group="5"/>
+        <site name="depth_back" pos="-0.021 0 0.003" group="5"/>
+        <site name="depth_left" pos="0 0.021 0.003" group="5"/>
+        <site name="depth_right" pos="0 -0.021 0.003" group="5"/>
+        <site name="depth_up" pos="-0.002 0 0.002" group="5"/>
+      </body>
+
+      <!-- The sixth sensor looks down, on a small board of its own under the AI-deck, just in
+           front of the Flow deck. Its mass, with the wires up to the other five, is an estimate. -->
+      <body name="depth_under" pos="0.0148 0 -0.008">
+        <inertial pos="0 0 0" mass="0.0005" diaginertia="5.1e-9 2.1e-9 7.1e-9"/>
+        <geom class="collision" type="box" size="0.0035 0.0055 0.002"/>
+        <geom class="deck_part" type="box" size="0.0035 0.0055 0.0004" material="deck_board"/>
+        <geom class="deck_part" type="box" size="0.0015 0.0032 0.00075" pos="0 0 -0.0012"
+              material="laser"/>
+        <site name="depth_down" pos="0 0 -0.0019" group="5"/>
+      </body>
+
+      <!-- Two lights of our own: a white power LED (Cree XQ-E, 1.6 mm) on a small board each. How
+           they shine, and fail, is in hardware.py. The front one sits beside the camera, a little
+           behind its lens, with a hood that keeps its light off the propellers; the AI-deck's
+           box covers it. The lower one hangs behind the Flow deck under a narrow lens. They do
+           not exist yet: places and mass, with lens, driver and wires, are estimates. -->
+      <body name="light_front" pos="0.0212 0.0095 0">
+        <inertial pos="0 0 0" mass="0.0006" diaginertia="3.05e-9 1.45e-9 2.0e-9"/>
+        <geom class="deck_part" type="box" size="0.0004 0.003 0.0025" material="deck_board"/>
+        <geom class="deck_part" type="box" size="0.0012 0.003 0.0002" pos="0.0012 0 0.0024"
+              material="chip"/>
+        <geom class="deck_part" type="cylinder" size="0.0011 0.0004" pos="0.0008 0 0"
+              zaxis="1 0 0" material="led"/>
+        <site name="light_front" pos="0.0012 0 0" group="5"/>
+      </body>
+      <body name="light_down" pos="-0.0161 0 -0.0088">
+        <inertial pos="0 0 0" mass="0.0009" diaginertia="1.14e-08 1.14e-08 1.62e-08"/>
+        <geom class="collision" type="box" size="0.0052 0.0052 0.0033"/>
+        <geom class="deck_part" type="box" size="0.0052 0.0052 0.0003" pos="0 0 0.00305"
+              material="deck_board"/>
+        <geom class="deck_part" type="box" size="0.00495 0.00495 0.0004" pos="0 0 -0.0029"
+              material="led"/>
+        <site name="light_down" pos="0 0 -0.0033" group="5"/>
+      </body>
+
+      <site name="m1" pos="0.0325 -0.0325 0" group="5"/>
+      <site name="m2" pos="-0.0325 -0.0325 0" group="5"/>
+      <site name="m3" pos="-0.0325 0.0325 0" group="5"/>
+      <site name="m4" pos="0.0325 0.0325 0" group="5"/>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <motor class="motor" name="m1" site="m1" gear="0 0 1 0 0 -0.00516486"/>
+    <motor class="motor" name="m2" site="m2" gear="0 0 1 0 0 0.00516486"/>
+    <motor class="motor" name="m3" site="m3" gear="0 0 1 0 0 -0.00516486"/>
+    <motor class="motor" name="m4" site="m4" gear="0 0 1 0 0 0.00516486"/>
+  </actuator>
+</mujoco>
