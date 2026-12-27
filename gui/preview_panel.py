@@ -451,7 +451,7 @@ class PreviewPanel(QWidget):
             button.clicked.connect(slot)
             places.addWidget(button)
         self.nicely = QCheckBox("Nice view")
-        self.nicely.setToolTip("Drawn as in the Play tab. A new room takes Blender some "
+        self.nicely.setToolTip("Drawn as in the Play tab. A new room takes some "
                                "seconds; until then you see the plain view.")
         places.addSpacing(8)
         places.addWidget(self.nicely)

@@ -228,7 +228,7 @@ void main() {
 
 
 # What a drone's camera makes of it, at the sensor's own size: as LENS in eyes.py, and the noise of
-# eye_pictures in hardware.py. The nice view has the same in shaders.js.
+# eye_pictures in hardware.py. The nice view has the same in flying/shaders/lens.frag.
 SENSE = """#version 430
 in vec2 uv;
 uniform sampler2D film;

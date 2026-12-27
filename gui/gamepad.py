@@ -1,5 +1,4 @@
-"""Reads the Xbox controller, straight from Linux: the browser inside Qt would only see it
-after a button is pressed, and only while it has the focus."""
+"""Reads the Xbox controller, straight from Linux."""
 
 from __future__ import annotations
 
@@ -27,7 +26,7 @@ def name_of(handle) -> str:
 
 
 class Gamepad(QObject):
-    """Calls ``changed`` with the state (see pad() in play.js), or None when there is no
+    """Calls ``changed`` with the state (see flying_pad in flying/flying.h), or None when there is no
     controller. It may be plugged in and out at any time."""
 
     def __init__(self, changed, parent=None):
