@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Gets everything ready on a new computer: the other two repos, the Python packages, all that has to be built, and the packed parts.
+# It can be run again at any time: what is there stays. See CONTRIBUTING.md.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+projects="$HOME/Projects" github=https://github.com/synju
+say() { printf '\n== %s\n' "$*"; }
+stop() { printf '%s\n' "$*" >&2; exit 1; }
+
+[ "$(uname -s)" = Linux ] || stop "This only runs on Linux."
+[ "$here" = "$projects/neural-networks/drone-nn" ] || stop "The projects look for each other in fixed places. Move this folder to $projects/neural-networks/drone-nn"
+
+say "Looking for what has to be installed"
+missing=()
+for tool in git git-lfs cmake ninja gcc g++ glslc python3 curl tar zstd wayland-scanner; do command -v "$tool" >/dev/null || missing+=("$tool"); done
+for header in SDL3/SDL.h png.h simdjson.h turbojpeg.h wayland-client.h; do
+  echo "#include <$header>" | g++ -std=c++20 -x c++ -E - >/dev/null 2>&1 || missing+=("$header")
+done
+[ -d /usr/share/wayland-protocols/unstable ] || missing+=(wayland-protocols)
+[ ${#missing[@]} = 0 ] || stop "Missing: ${missing[*]}
+See \"Before you start\" in CONTRIBUTING.md"
+grep -qw avx2 /proc/cpuinfo || stop "The processor has to know AVX2."
+
+say "Getting the other two repos"
+for name in engine asset-library; do
+  [ -d "$projects/$name" ] || git clone "$github/$name" "$projects/$name"
+done
+for folder in "$here" "$projects/asset-library"; do git -C "$folder" lfs install --local >/dev/null; git -C "$folder" lfs pull; done
+
+say "Python packages"
+[ -x "$here/.venv/bin/python" ] || python3 -m venv "$here/.venv"
+"$here/.venv/bin/python" -c "import torch, numpy, mujoco, PySide6, OpenGL, PIL" 2>/dev/null || "$here/.venv/bin/python" -m pip install -r "$here/requirements.txt"
+
+say "Building"
+"$projects/asset-library/fast/build"
+for folder in "$projects/engine" "$projects/engine/maker" "$here/flying"; do
+  cmake -S "$folder" -B "$folder/build" -G Ninja
+  cmake --build "$folder/build"
+done
+"$here/gui/mouse_lock/build"
+
+say "Packed parts"
+parts="$github/asset-library/releases/download/parts"
+current() { (cd "$projects/asset-library" && PYTHONDONTWRITEBYTECODE=1 "$here/.venv/bin/python" -c "import pack, sys; sys.exit(not pack.current())"); }
+fetch() { curl -fL "$parts/$1" | tar -C "$projects/asset-library" --zstd -x; }
+if [ ! -f "$projects/asset-library/parts/parts.json" ]; then fetch parts.tar.zst; fi
+if ! ls "$projects"/asset-library/droids/parts/*/*/*.part >/dev/null 2>&1; then fetch droids.tar.zst; fi
+current || echo "The packed parts are older than the models. Install Blender and run, in $projects/asset-library:
+  blender -b --factory-startup -P pack.py"
+
+say "Ready. Start it with $here/manager"

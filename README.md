@@ -4,6 +4,8 @@ Trains a neural network to fly a Crazyflie 2 in MuJoCo, in nine stages from taki
 to coming down on three motors.
 The app looks and works like xmen-nn.
 
+New here? [CONTRIBUTING.md](CONTRIBUTING.md) says how to set it up on your own computer.
+
 ## Launch
 
 ```bash
@@ -38,8 +40,8 @@ Or "Drone NN" in x-commander. Training only starts from the blue play button.
 - `models/flight/`: `latest.pt` and `best.pt`; `models/backups/`: backups
 - `assets/bitcraze_crazyflie_2/`: MuJoCo Menagerie's model, unedited (MIT license)
 
-App settings are in `~/.config/drone-nn/`. MuJoCo is in this project's `.venv`; torch and
-PySide6 come from `neural-networks/shared-venv`, linked by a `.pth` file.
+App settings are in `~/.config/drone-nn/`. The Python packages are in this project's `.venv`, see
+`requirements.txt`. (On the owner's computer torch and PySide6 come from `neural-networks/shared-venv`, linked by a `.pth` file.)
 
 ## Play
 
