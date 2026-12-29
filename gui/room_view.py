@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QWidget
 
 from .mouse_lock import MouseLock
+from drone_nn import drones
 from drone_nn.config import ROOT
 
 LIBRARY = Path.home() / "Projects" / "asset-library"
@@ -54,7 +55,7 @@ def library():
                         "rest": [number], "relit": [], "detail": [number], "figures": [ctypes.POINTER(real), ctypes.POINTER(number)], "input": [number, number, real, real, real]}.items():
         call = getattr(lib, f"engine_view_{name}")
         call.argtypes, call.restype = [view, *given], None
-    for name, given in {"end": [], "play": [number], "inside": [number], "standard": [number], "invert": [number], "loud": [number],
+    for name, given in {"end": [], "play": [number], "inside": [number], "points": [number], "standard": [number], "invert": [number], "loud": [number],
                         "dial": [number, real], "pad": [ctypes.POINTER(real)], "power": [], "now": [ctypes.POINTER(FlyingState)]}.items():
         call = getattr(lib, f"flying_{name}")
         call.argtypes, call.restype = [view, *given], None
@@ -64,11 +65,12 @@ def library():
     for name, given in {"end": [], "now": [ctypes.POINTER(real), number, real], "quiet": []}.items():
         call = getattr(lib, f"hearing_{name}")
         call.argtypes, call.restype = [view, *given], None
-    lib.watching_start.argtypes, lib.watching_start.restype = [_TOLD], view
+    lib.watching_points.argtypes, lib.watching_points.restype = [view, ctypes.POINTER(real), number, real], None
+    lib.watching_start.argtypes, lib.watching_start.restype = [_TOLD, text], view
     lib.watching_view.argtypes, lib.watching_view.restype = [view], view
-    lib.hearing_start.argtypes, lib.hearing_start.restype = [], view
+    lib.hearing_start.argtypes, lib.hearing_start.restype = [text], view
     lib.flying_state = FlyingState
-    lib.flying_start.argtypes, lib.flying_start.restype = [_TOLD], view
+    lib.flying_start.argtypes, lib.flying_start.restype = [_TOLD, text], view
     lib.flying_view.argtypes, lib.flying_view.restype = [view], view
     lib.engine_view_picture.argtypes = [view, ctypes.POINTER(ctypes.c_void_p), *[ctypes.POINTER(number)] * 3]
     lib.engine_view_picture.restype = number
@@ -148,7 +150,7 @@ class RoomView(QWidget):
             except OSError as problem:
                 self.say(f"The engine is not built yet: {problem}", True)
                 return False
-            self.flying = getattr(self.lib, f"{self.KIND}_start")(self._tell_app)
+            self.flying = getattr(self.lib, f"{self.KIND}_start")(self._tell_app, drones.told())       # the chosen drone
             self.engine = getattr(self.lib, f"{self.KIND}_view")(self.flying)
             self._begin()
         return True

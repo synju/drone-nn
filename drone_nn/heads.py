@@ -12,10 +12,10 @@ from pathlib import Path
 
 import numpy as np
 
+from . import hardware as hw
 from .rooms import LIBRARY
 
 HEADS = Path(LIBRARY) / "heads"
-SEAT = 0.0170                       # m above the drone's middle: its top board
 TYPES = {5123: "<u2", 5125: "<u4", 5126: "<f4"}
 WIDE = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
 
@@ -34,7 +34,7 @@ def read(name, simple=False):
         place, normal = (_take(about, data, own[key]) for key in ("POSITION", "NORMAL"))
         skin = _take(about, data, own["TEXCOORD_0"]) if "TEXCOORD_0" in own else np.zeros((len(place), 2), np.float32)
         place, normal = (v[:, (0, 2, 1)] * (1, -1, 1) for v in (place, normal))     # there y is up
-        corners = np.concatenate((place + (0, 0, SEAT), normal, skin), axis=1).astype(np.float32)
+        corners = np.concatenate((place * hw.LARGER + (0, 0, hw.SEAT), normal, skin), axis=1).astype(np.float32)
         clear = about["materials"][part["material"]].get("alphaMode") == "BLEND"
         (glass if clear else solid).append(corners[_take(about, data, part["indices"]).ravel()])
     if simple:

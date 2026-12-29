@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 
 from drone_nn.config import CONTROL_RATES, ENV_DEFAULTS, PPO_DEFAULTS
 from drone_nn.model_backup import list_backups
-from drone_nn.stages import KEYS, PENALTIES, REWARDS, STAGES
+from drone_nn.stages import KEYS, OPTIONAL, PENALTIES, REWARDS, STAGES
 
 from .common import (
     NoWheelComboBox, ThinSplitter, caption, field, fmt_float, fmt_int, make_tile,
@@ -20,12 +20,13 @@ from .preview_panel import PreviewPanel
 REWARD_LABELS = {
     "progress": "Getting closer to the target (per metre)",
     "near": "Being at the target (per second)",
-    "face": "Facing where it goes next (per second)",
+    "center": "Future target between the two lines (per second)",
     "reached": "Target reached, or landed (each)",
 }
 PENALTY_LABELS = {
     "crash": "Crash (each)",
     "floor": "Standing on the floor (per second)",
+    "off_center": "Future target not between the two lines (per second)",
     "tilt": "Tilting (per second at 90 degrees)",
     "spin": "Spinning (per second, per rad/s)",
     "jerk": "Jerky motors (per full-range change)",
@@ -39,7 +40,7 @@ TILES = (
     ("distance", "Distance to target (average)"),
     ("seconds", "Flight time (average)"),
     ("score", "Score (average per flight)"),
-    ("best", "Best to beat (targets - crashes)"),
+    ("best", "Best to beat (targets - between lines - crashes)"),
 )
 
 
@@ -48,7 +49,9 @@ def _percent(v):
 
 
 def _best(v):
-    return f"{v['targets']:.2f} - {_percent(v['crashes'])}" if v else "--"
+    if not v:
+        return "--"
+    return " - ".join((f"{v['targets']:.2f}", _percent(v["between"]) if "between" in v else "--", _percent(v["crashes"])))
 
 
 TILE_FORMATS = {
@@ -82,7 +85,8 @@ class FlightTab(QWidget):
 
     def __init__(self, play_button, environment, parent=None):
         super().__init__(parent)
-        self.stats = {}
+        self.stats = {}                 # the last numbers of this drone's training
+        self.others = {}                # and of the other drones, by their keys
         self.split_sizes = []           # last real sizes (Qt says 0 while hidden)
         self.inputs = {}                # name in the settings file -> widget
         self.folds = {}
@@ -273,7 +277,7 @@ class FlightTab(QWidget):
         """How a stage starts out."""
         stage = STAGES[KEYS.index(key)]
         return {"env": dict(stage.env),
-                "weights": {k: [value, True] for k, value in stage.rewards.items()}}
+                "weights": {k: [value, k not in OPTIONAL] for k, value in stage.rewards.items()}}
 
     def _show_stage(self):
         """Fill the inputs with the values of the chosen stage."""
@@ -315,7 +319,7 @@ class FlightTab(QWidget):
                 "stage": get(self.stage), "stages": self.stages,
                 "open_folds": [n for n, body in self.folds.items()
                                if not body.isHidden()],
-                "split": self.split_sizes, "stats": self.stats}
+                "split": self.split_sizes, "stats": self.stats, "other_stats": self.others}
 
     def restore(self, saved):
         self.preview.restore(saved.get("preview") or {})
@@ -334,7 +338,18 @@ class FlightTab(QWidget):
         if isinstance(split, list) and len(split) == 2 and min(split) > 0:
             self.split_sizes = split
             self.split.setSizes(split)
+        self.others = dict(saved.get("other_stats") or {})
         self.set_stats(saved.get("stats", {}))
+
+    def set_drone(self, before, now):
+        """Another drone was chosen: its own numbers, models and backups."""
+        self.others[before], stats = self.stats, self.others.pop(now, {})
+        self.stats, self.preview.average = {}, "--"
+        for value in self.tiles.values():
+            value.setText("--")
+        self.set_stats(stats)
+        self.backups.refresh()
+        self.preview.set_drone(before)
 
     # ---- progress ----------------------------------------------------------- #
     def set_stats(self, msg):

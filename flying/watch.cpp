@@ -17,6 +17,7 @@
 #include "craft.h"
 #include "embed/guest.h"
 #include "engine/around.h"
+#include "engine/cloud.h"
 #include "engine/image.h"
 #include "engine/model.h"
 #include "engine/movers.h"
@@ -29,9 +30,9 @@ namespace drone {
 using engine::Eye, engine::Movers, engine::StoredRoom, engine::Texture, engine::outOf, engine::length;
 
 namespace {
-constexpr std::size_t HEAD = 15, EACH = 24;       // numbers for all, and for each drone: see state() in worker.py
+constexpr std::size_t HEAD = 19, EACH = 24;       // numbers for all, and for each drone: see state() in worker.py
+constexpr int SHEETS = 3;                         // of points: more than drone_nn/mapped.py keeps
 constexpr std::size_t LOOKING = 3;                // drones that look around for their light in one picture
-constexpr float SEAT = 0.0170f;                   // m above the drone's middle: its top board, where a head sits
 constexpr float SWEEPING = 45;                    // rad/s of what is seen of a propeller: any faster and it seems to stand still
 constexpr float TALL = 0.57735f;                  // half the height of what is seen a metre away: 60 degrees, as in the plain view
 
@@ -52,30 +53,34 @@ struct Wear { std::string head, simple; bool operator==(const Wear&) const = def
 
 class Watch final : public engine::Guest {
 public:
-  explicit Watch(engine_told tells) { view = engine_view_start_with(tells, this); }
+  Watch(engine_told tells, const char* drone) : kind(drone) { view = engine_view_start_with(tells, this); }
   ~Watch() override { engine_view_end(view); }
 
   template <typename Do> void change(Do&& make) { const std::lock_guard held(lock); make(); }
 
+  const Kind kind;
   engine_view* view = nullptr;
-  std::mutex lock;                                // for the next four
+  std::mutex lock;                                // for the next five
   std::vector<float> told; bool fresh = false;
-  std::array<std::optional<Vec3>, DYES> dyes;
+  std::array<std::optional<Vec3>, 8> dyes;         // as in Movers
   Wear wear;
+  struct { std::vector<float> all; float cell = 0; bool fresh = false; } points;
 
   void opened(const Place& place) override {
     in.emplace(place);
     here = {};
-    craft = craftOf(place.window, place.room.about(), movers, true);
+    craft = craftOf(place.window, kind, paints ? *paints : paints.emplace(paintsOf(place.window, kind)), place.room.about(), movers, true);
     place.room.also(movers.materials());
     place.look.things(&movers);
-    lens = std::make_unique<Lens>(place.window);
+    lens = std::make_unique<Lens>(place.window, kind);
+    if (kind.scanner.points > 0) cloud = std::make_unique<engine::Cloud>(place.window, 0.0f, SHEETS);
+    { const std::lock_guard held(lock); points.fresh = true; }
     worn.clear();
     inside = false;
   }
 
   void relit() override { if (here.around) here.around->again(); }
-  void closing() override { here = {}; movers = {}; lens.reset(); worn.clear(); in.reset(); }
+  void closing() override { here = {}; movers = {}; cloud.reset(); lens.reset(); worn.clear(); in.reset(); }
 
   Seen frame(float seconds, const engine::Input&, int across, int down) override {
     Wear wears; bool newer;
@@ -83,6 +88,12 @@ public:
       const std::lock_guard held(lock);
       now = told; newer = fresh; fresh = false; wears = wear;
       movers.dyes = dyes;
+      if (cloud && points.fresh) {
+        cloud->clear(); cloud->covers = points.cell;
+        for (std::size_t k = 0; k + 2 < points.all.size(); k += 3) cloud->add({points.all[k], points.all[k + 1], points.all[k + 2]});
+        cloud->send();
+        points.fresh = false; newer = true;
+      }
     }
     const std::size_t many = now.size() > HEAD ? static_cast<std::size_t>(now[3]) : 0;
     if (!many || now.size() < HEAD + many * EACH) return {};
@@ -103,10 +114,11 @@ public:
     Eye eye = camera.eye(static_cast<float>(across) / static_cast<float>(down));
     const float larger = TALL / camera.tall(static_cast<float>(across) / static_cast<float>(down));
     eye.right = eye.right * larger; eye.up = eye.up * larger;
-    if (inside) eye = Lens::eye(first.at, first.turn);
+    if (inside) eye = Lens::eye(kind, first.at, first.turn);
 
     spinning(first, seconds);
     lightThem(first.at, seconds);
+    if (cloud) { cloud->from = first.at; movers.cloud = inside ? nullptr : cloud.get(); }
     show_(eye, headOf(wears), turning);
     in->light.besides(inside ? (now[HEAD + 22] + now[HEAD + 23]) * LAMP_AROUND : here.near);
 
@@ -114,12 +126,15 @@ public:
     seen.changed = newer || turning > 0;
     seen.eye = eye;
     if (inside) {
-      seen.width = seen.height = Lens::VIEW;
+      seen.width = Lens::wide(kind); seen.height = Lens::high(kind);
       seen.after = [this, seconds, across, down, settle, first](engine::Frame& picture, Texture light, float) {
         const float* its = &now[HEAD];
-        Lens::Now is{w, (its[12] + its[13] + its[14] + its[15]) / 4 * hoverRpm(), here.moment, seconds, settle};
-        // Where its target is, or in the first stage the spot after it. The network does not get to see it.
-        if (now[1] > 0) is.ring = now[11] > 0 ? Vec3{its[19], its[20], its[21]} : Vec3{its[16], its[17], its[18]};
+        Lens::Now is{w, (its[12] + its[13] + its[14] + its[15]) / 4 * kind.hoverRpm(), here.moment, seconds, settle};
+        // The network sees the lines and the dot too, for the spot after its target. The ring round the target is only for us.
+        is.cloud = cloud.get();
+        is.lines = now[15];
+        if (now[1] > 0) is.dot = Vec3{now[16], now[17], now[18]};
+        if (now[1] > 0 && now[11] <= 0) is.ring = Vec3{its[16], its[17], its[18]};
         return lens->develop(picture, light, across, down, is, first.at, first.turn);
       };
     }
@@ -145,7 +160,7 @@ private:
     return is;
   }
 
-  /** How fast the first one turns, for its camera's rows that are read one after another. */
+  /** How fast the first one turns, for what its camera smears. */
   void spinning(const engine::Moving& first, float seconds) {
     if (!was || length(first.at - was->at) > 0.3f) w = {};
     else {
@@ -196,7 +211,7 @@ private:
         const auto add = [&](const engine::Model::Shape& part, int material) {
           if (part.triangles.empty()) return;
           const std::uint32_t corners = static_cast<std::uint32_t>(made.corners.size()), start = static_cast<std::uint32_t>(made.triangles.size());
-          for (engine::Corner one : part.corners) { one.z += SEAT; made.corners.push_back(one); }
+          for (engine::Corner one : part.corners) { one.x *= kind.larger; one.y *= kind.larger; one.z = one.z * kind.larger + kind.seat; made.corners.push_back(one); }
           for (const std::uint32_t one : part.triangles) made.triangles.push_back(corners + one);
           made.parts.push_back({material, start, static_cast<std::uint32_t>(part.triangles.size())});
         };
@@ -215,34 +230,33 @@ private:
     movers.all.clear(); movers.marks.clear(); movers.beams.clear(); movers.spots.clear(); movers.dark.clear();
     const float exposure = std::max(in->light.now().exposure, 1e-6f);
     if (head) movers.own[static_cast<std::size_t>(-1 - head->look)].paint.glow = 2.6f / exposure;
-    const Turn back = about(-craft.hung);
     std::vector<std::pair<float, std::size_t>> near;
     here.near = 0;
     for (std::size_t k = 0; k < many; k++) {
       const engine::Moving is = placeOf(k); const Turn& r = is.turn; const float* its = &now[HEAD + k * EACH]; One& one = here.drones[k];
-      const float far = length(is.at - eye.at); const bool simple = far > FAR;
+      const float far = length(is.at - eye.at); const bool simple = far > kind.far;
       near.push_back({far, k});
       if (!one.lit) continue;                     // it appears once it has light: some tenths of a second
       const Movers::Place mirrors = here.around->place(one.sees, is.at);
       Vec3 mean;
       for (const Vec3& side : one.light) mean = mean + side * (1.0f / 6);
       const auto put = [&](std::size_t shape, Vec3 at, const Turn& turn) { movers.all.push_back({shape, at, turn, one.light, mirrors}); };
-      put(simple ? craft.simple : craft.parts[0], is.at, times(r, back));
+      put(simple ? craft.simple : craft.parts[0], is.at, r);
       if (head) put(simple ? head->simple : head->full, is.at, r);
-      if (!simple && its[23] > 0.001f) { put(craft.lens, is.at, times(r, back)); movers.all.back().beams = false; fill(movers, craft.glow, its[23], exposure); }
-      const std::optional<Vec3>& dye = movers.dyes[PROPELLERS];
+      if (!simple && its[23] > 0.001f) { put(craft.lens, is.at, r); movers.all.back().beams = false; fill(movers, craft.glow, its[23], exposure); }
+      const std::optional<Vec3>& dye = movers.dyes[kind.propellers];
       const Vec3 glow = many > 1 ? mean * colourOf(k) * 5.3f : dye ? mean * *dye * 5.3f : mean;      // with many, they carry the colour that tells drones apart
       for (std::size_t m = 0; m < 4; m++) {
-        const float rpm = its[12 + m] * hoverRpm(), fast = many > 1 ? (its[12 + m] > 0 ? 1.0f : 0.0f) : smooth(900, 2200, rpm);
-        const Vec3 middle{MOTORS[m][0] * ARM, MOTORS[m][1] * ARM, 0};
+        const float rpm = its[12 + m] * kind.hoverRpm(), fast = many > 1 ? (its[12 + m] > 0 ? 1.0f : 0.0f) : smooth(900, 2200, rpm);
+        const Vec3 middle = kind.motor(m);
         one.angle[m] = std::fmod(one.angle[m] + SPINS[m] * rpm * turning * PI / 30, 2 * PI);
         one.blur[m] = std::fmod(one.blur[m] + SPINS[m] * SWEEPING * turning, 2 * PI);
-        if (fast < 0.6f || !simple) {             // the hub stays, with the blades until they are only a blur
+        if (fast < 0.6f || !simple) {             // its middle stays, with the blades until they are only a blur
           const Turn spun = about(one.angle[m]);
-          put(craft.parts[m + 1], is.at + outOf(r, middle - outOf(spun, middle)), times(times(r, spun), back));
-          movers.all.back().clear = fast < 0.6f;
+          put(craft.parts[m + 1], is.at + outOf(r, middle - outOf(spun, middle)), times(r, spun));
+          if (fast < 0.6f) put(craft.parts[m + 5], movers.all.back().at, movers.all.back().turn);
         }
-        if (fast > 0) movers.marks.push_back({is.at + outOf(r, {middle.x, middle.y, BLADES_AT}), outOf(r, {BLADE, 0, 0}), outOf(r, {0, BLADE, 0}), glow, Movers::Kind::Spins, one.blur[m] + static_cast<float>(k), fast});
+        if (fast > 0) movers.marks.push_back({is.at + outOf(r, {middle.x, middle.y, kind.bladesAt}), outOf(r, {kind.blade, 0, 0}), outOf(r, {0, kind.blade, 0}), glow, Movers::Kind::Spins, one.blur[m] + static_cast<float>(k), fast});
       }
     }
     // Close to the eye they darken what is near them, and the first lit one there casts shadows; some more just shine.
@@ -253,10 +267,10 @@ private:
       const engine::Moving is = placeOf(k); const float* its = &now[HEAD + k * EACH];
       const std::array<float, 2> lit{its[22], its[23]};
       const bool on = lit[0] + lit[1] > 0.001f, shines = on && !beams, more = on && beams && here.solid && movers.spots.size() + 2 <= Movers::SPOTS;
-      shine(movers, is.at, is.turn, lit, exposure, shines ? &movers.beams : more ? &movers.spots : nullptr, more ? here.solid.get() : nullptr);
+      shine(movers, kind, is.at, is.turn, lit, exposure, shines ? &movers.beams : more ? &movers.spots : nullptr, more ? here.solid.get() : nullptr);
       if (shines) { beams = true; if (far < 3) here.near = (lit[0] + lit[1]) * LAMP_AROUND; }
-      if (movers.dark.size() + 5 <= Movers::DARK && many <= 3) darken(movers, is.at, is.turn);
-      else if (movers.dark.size() < Movers::DARK) movers.dark.push_back({is.at, 0.045f});
+      if (movers.dark.size() + 5 <= Movers::DARK && many <= 3) darken(movers, kind, is.at, is.turn);
+      else if (movers.dark.size() < Movers::DARK) movers.dark.push_back({is.at, kind.dark[8]});
     }
     if (now[1] > 0 && !inside) targets(eye, 1.1f / exposure);
     movers.moved = true;
@@ -286,8 +300,8 @@ private:
 
   std::optional<Place> in;
   Movers movers;
-  Craft craft;
-  std::unique_ptr<Lens> lens;
+  Craft craft; std::optional<Paints> paints;
+  std::unique_ptr<Lens> lens; std::unique_ptr<engine::Cloud> cloud;
   std::map<std::string, std::optional<Head>> worn;
   std::vector<float> now;
   std::optional<engine::Moving> was; Vec3 w;
@@ -297,20 +311,21 @@ private:
 
 }  // namespace drone
 
-struct watching { explicit watching(engine_told told) : watch(told) {} drone::Watch watch; };
-struct hearing { drone::Sound sound; };
+struct watching { watching(engine_told told, const char* drone) : watch(told, drone) {} drone::Watch watch; };
+struct hearing { explicit hearing(const char* drone) : sound(drone::Kind(drone)) {} drone::Sound sound; };
 
-watching* watching_start(engine_told told) { return new watching(told); }
+watching* watching_start(engine_told told, const char* drone) { return new watching(told, drone); }
 void watching_end(watching* it) { delete it; }
 engine_view* watching_view(watching* it) { return it->watch.view; }
 void watching_now(watching* it, const float* now, int many) { it->watch.change([&] { it->watch.told.assign(now, now + std::max(many, 0)); it->watch.fresh = true; }); }
+void watching_points(watching* it, const float* points, int many, float cell) { it->watch.change([&] { it->watch.points.all.assign(points, points + 3 * std::max(many, 0)); it->watch.points.cell = cell; it->watch.points.fresh = true; }); }
 void watching_dye(watching* it, int part, const float* colour) {
-  if (part < 0 || part >= drone::DYES) return;
+  if (part < 0 || part >= static_cast<int>(it->watch.dyes.size())) return;
   it->watch.change([&] { auto& one = it->watch.dyes[static_cast<std::size_t>(part)]; if (colour) one = engine::Vec3{colour[0], colour[1], colour[2]}; else one.reset(); it->watch.fresh = true; });
 }
 void watching_wear(watching* it, const char* head, const char* simple) { it->watch.change([&] { it->watch.wear = {head, simple}; it->watch.fresh = true; }); }
 
-hearing* hearing_start(void) try { return new hearing; } catch (const std::exception& problem) { std::fprintf(stderr, "The drones can't be heard: %s\n", problem.what()); return nullptr; }
+hearing* hearing_start(const char* drone) try { return new hearing(drone); } catch (const std::exception& problem) { std::fprintf(stderr, "The drones can't be heard: %s\n", problem.what()); return nullptr; }
 void hearing_end(hearing* it) { delete it; }
 void hearing_now(hearing* it, const float* drones, int many, float hum) {
   std::vector<drone::Sound::Heard> all;

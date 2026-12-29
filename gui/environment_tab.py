@@ -31,6 +31,9 @@ class EnvironmentTab(QWidget):
                 "How many flights have one of the drone's two lights fail, or both: out, "
                 "flickering or dim, from the start or during the flight. The lights only come "
                 "on in dark rooms.")),
+            "center_lines": number(d["center_lines"], 1.0, 40.0, 1, 0.5, " °", tip=(
+                "How far each of the two upright lines in the drone's picture is from its middle. It earns "
+                "points while the future target, a red dot in that picture, is between them.")),
         }
         d = ENV
         self.stage_inputs = {
@@ -49,7 +52,7 @@ class EnvironmentTab(QWidget):
                 "Most of its thrust that one motor can lose, from the start or during the "
                 "flight. One flight in five keeps four good motors.")),
         }
-        labels = ("Drones at once (next start)", "Light failure", "Target distance", "Reach radius",
+        labels = ("Drones at once (next start)", "Light failure", "Center lines (to each side)", "Target distance", "Reach radius",
                   "Hold time", "Flight time limit", "Wind strength", "Weak motor")
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
@@ -57,7 +60,7 @@ class EnvironmentTab(QWidget):
         col.addWidget(self.rooms)
         col.addWidget(grid(zip(labels, [*self.inputs.values(), *self.stage_inputs.values()])))
         note = caption("Each stage keeps its own values, except the environment with its settings, the number "
-                       "of drones and light failure. Changes apply to running training right away, but the number "
+                       "of drones, light failure and center lines. Changes apply to running training right away, but the number "
                        "of drones from the next start. Changing the stage or these values starts "
                        "a new best to beat, because the old one no longer compares. The previous "
                        "best model is kept as a backup.")

@@ -1,0 +1,145 @@
+material art 0.8 0.8 0.8 0.34 0 1 1 1 0 carbon_png.png
+material plain 0.012 0.012 0.013 0.62 0 1 1 1 0 -
+material plain 0.014 0.014 0.015 0.58 0 1 1 1 0 -
+material plain 0.46 0.47 0.49 0.3 1 1 1 1 0 -
+material plain 0.8 0.56 0.22 0.25 1 1 1 1 0 -
+material plain 0.03 0.03 0.032 0.32 0.8 1 1 1 0 -
+material plain 0.001 0.001 0.001 0.9 0 1 1 1 0 -
+material plain 0.6 0.6 0.61 0.24 1 1 1 1 0 -
+material plain 0.012 0.012 0.013 0.27 0.35 1 1 1 0 -
+material plain 0.62 0.22 0.07 0.32 1 1 1 1 0 -
+material plain 0.42 0.41 0.4 0.24 1 1 1 1 0 -
+material plain 0.44 0.45 0.47 0.3 0 1 1 1 0 -
+material plain 0.55 0.55 0.56 0.26 1 1 1 1 0 -
+material art 0.01 0.01 0.01 0.5 0 1 1 1 0 esc_color_png.png
+material art 0.01 0.01 0.01 0.5 0 1 1 1 0 fc_color_png.png
+material plain 0.78 0.77 0.74 0.5 0 1 1 1 0 -
+material plain 0.012 0.012 0.013 0.28 0 1 1 1 0 -
+material plain 0.74 0.73 0.7 0.28 1 1 1 1 0 -
+material plain 0.32 0.2 0.11 0.42 0 1 1 1 0 -
+material plain 0.013 0.013 0.014 0.46 0 1 1 1 0 -
+material plain 0.8 0.79 0.76 0.18 1 1 1 1 0 -
+material plain 0.06 0.06 0.065 0.55 0 1 1 1 0 -
+material plain 0.55 0.56 0.57 0.38 0.85 1 1 1 0 -
+material plain 0.01 0.01 0.011 0.42 0 1 1 1 0 -
+material plain 0.009 0.0095 0.011 0.36 0 1 1 1 0 -
+material art 0.8 0.8 0.8 0.36 0 1 1 1 0 battery_png.png
+material plain 0.018 0.018 0.02 0.85 0 1 1 1 0 -
+material plain 0.86 0.52 0.02 0.42 0 1 1 1 0 -
+material plain 0.012 0.012 0.012 0.38 0 1 1 1 0 -
+material plain 0.55 0.012 0.01 0.38 0 1 1 1 0 -
+material plain 0.72 0.71 0.68 0.38 0 1 1 1 0 -
+material plain 0.03 0.04 0.1 0.32 0 1 1 1 0 -
+material art 0.01 0.01 0.01 0.5 0 1 1 1 0 nuc_color_png.png
+material plain 0.72 0.33 0.16 0.28 1 1 1 1 0 -
+material plain 0.016 0.016 0.018 0.46 0 1 1 1 0 -
+material plain 0.75 0.55 0.02 0.45 0 1 1 1 0 -
+material plain 0.015 0.05 0.45 0.38 0 1 1 1 0 -
+material plain 0.02 0.1 0.45 0.45 0 1 1 1 0 -
+material plain 0.5 0.52 0.55 0.36 0.55 1 1 1 0 -
+material plain 0.62 0.64 0.66 0.28 0.9 1 1 1 0 -
+material plain 0.012 0.07 0.3 0.045 0.9 1 1 1 0 -
+material plain 0.06 0.065 0.07 0.6 0 1 1 1 0 -
+material plain 0.01 0.01 0.011 0.38 0.2 1 1 1 0 -
+material plain 0.013 0.013 0.014 0.33 0.4 1 1 1 0 -
+material plain 0.5 0.5 0.49 0.6 0 1 1 1 0 -
+material plain 0.01 0.008 0.022 0.03 0 1 1 1 0 -
+material art 0.01 0.01 0.01 0.5 0 1 1 1 0 lamp_color_png.png
+material plain 0.94 0.7 0.32 0.22 1 1 1 1 0 -
+material plain 0.92 0.8 0.02 0.55 0 1 1 1 0 -
+material art 0.01 0.01 0.01 0.5 0 1 1 1 0 belly_color_png.png
+material plain 0.66 0.7 0.22 0.12 0 1 1 1 0 -
+material plain 0.02 0.28 0.05 0.38 0 1 1 1 0 -
+material glass 0.95 0.96 0.97 0.38 0 0.95 0.96 0.97 0 -
+material glass 0.97 0.98 0.98 0.03 0 0.97 0.98 0.98 0 -
+material art 0.01 0.01 0.01 0.5 0 1 1 1 0 stm_color_png.png
+material art 0.01 0.01 0.01 0.5 0 1 1 1 0 serial_color_png.png
+material art 0.01 0.01 0.01 0.5 0 1 1 1 0 receiver_color_png.png
+material plain 0.7 0.72 0.74 0.42 0 1 1 1 0 -
+material plain 0.55 0.02 0.015 0.42 0 1 1 1 0 -
+material plain 0.25 0.25 0.26 0.38 0 1 1 1 0 -
+material plain 0.75 0.2 0.01 0.38 0 1 1 1 0 -
+material plain 0.2 0.03 0.34 0.38 0 1 1 1 0 -
+shape 215439 635022
+part 0 0 5352 0 1 0
+part 0 5352 984 1 1 0
+part 0 6336 13266 4 1 0
+part 1 19602 19470 -1 0 0
+part 2 39072 35274 -1 0 0
+part 3 74346 1152 -1 0 0
+part 4 75498 768 -1 0 0
+part 5 76266 13608 -1 0 0
+part 6 89874 4032 -1 0 0
+part 7 93906 6936 -1 0 0
+part 8 100842 36336 2 0 0
+part 9 137178 21888 -1 0 0
+part 10 159066 5616 -1 0 0
+part 13 164682 132 -1 0 0
+part 14 164814 132 -1 0 0
+part 15 164946 41496 -1 0 0
+part 16 206442 4032 -1 0 0
+part 17 210474 168156 -1 0 0
+part 18 378630 40824 -1 0 0
+part 19 419454 6588 -1 0 0
+part 20 426042 10536 -1 0 0
+part 21 436578 6804 -1 0 0
+part 22 443382 7932 -1 0 0
+part 23 451314 17760 -1 0 0
+part 24 469074 900 5 0 0
+part 25 469974 12 5 1 0
+part 26 469986 3888 -1 0 0
+part 27 473874 1128 -1 0 0
+part 28 475002 54036 -1 0 0
+part 29 529038 16452 -1 0 0
+part 30 545490 6312 -1 0 0
+part 31 551802 672 -1 0 0
+part 32 552474 516 -1 0 0
+part 33 552990 792 -1 0 0
+part 34 553782 5712 -1 0 0
+part 35 559494 5436 -1 0 0
+part 36 564930 1356 -1 0 0
+part 37 566286 36 -1 0 0
+part 38 566322 10356 7 0 0
+part 39 576678 11832 -1 0 0
+part 40 588510 6696 -1 0 0
+part 41 595206 2598 -1 0 0
+part 42 597804 828 6 0 0
+part 43 598632 11712 -1 0 0
+part 44 610344 4182 -1 0 0
+part 45 614526 1608 -1 0 0
+part 46 616134 132 -1 0 0
+part 47 616266 72 -1 0 0
+part 48 616338 792 -1 0 0
+part 49 617130 132 -1 0 0
+part 50 617262 324 -1 0 0
+part 51 617586 3312 -1 0 0
+part 54 620898 132 -1 0 0
+part 55 621030 132 -1 0 0
+part 56 621162 132 -1 0 0
+part 57 621294 1128 -1 0 0
+part 58 622422 1128 -1 0 0
+part 59 623550 3696 -1 0 0
+part 60 627246 600 -1 0 0
+part 61 627846 1476 -1 0 0
+part 52 629322 228 -1 0 0
+part 53 629550 5472 -1 0 1
+shape 728 2244
+part 11 0 1632 3 0 0
+part 12 1632 612 -1 0 0
+shape 728 2244
+part 11 0 1632 3 0 0
+part 12 1632 612 -1 0 0
+shape 728 2244
+part 11 0 1632 3 0 0
+part 12 1632 612 -1 0 0
+shape 728 2244
+part 11 0 1632 3 0 0
+part 12 1632 612 -1 0 0
+shape 2529 13392
+part 11 0 13392 3 0 0
+shape 2529 13392
+part 11 0 13392 3 0 0
+shape 2529 13392
+part 11 0 13392 3 0 0
+shape 2529 13392
+part 11 0 13392 3 0 0

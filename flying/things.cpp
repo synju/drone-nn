@@ -8,15 +8,15 @@ namespace drone {
 using engine::cross, engine::dot, engine::into, engine::length, engine::outOf;
 
 namespace {
-constexpr float AIR_WEIGHT = 1.2f, DISCS = 4 * 3.14159265f * 0.0255f * 0.0255f;     // propeller area, m2
+constexpr float AIR_WEIGHT = 1.2f;
 constexpr float OFTEN = 4 * TICK;                 // seconds between two pushes of the wind
 }
 
-Wind::Wind(const Flight& flight, const engine::Solid& solid, float moment) : from(flight.now.at), moment_(moment) {
+Wind::Wind(const Flight& flight, const engine::Solid& solid, float moment) : kind(flight.kind), from(flight.now.at), moment_(moment) {
   float push = 0;
-  for (const float one : flight.rpm) push += thrustAt(one);
-  if (push < 0.02f) return;                       // hardly anything
-  first = std::sqrt(push / (2 * AIR_WEIGHT * DISCS));
+  for (const float one : flight.rpm) push += kind.thrustAt(one);
+  if (push < kind.stream[5]) return;                       // hardly anything
+  first = std::sqrt(push / (2 * AIR_WEIGHT * 4 * PI * kind.blade * kind.blade));
   const auto& r = flight.now.turn;
   down = {-r[2], -r[5], -r[8]};
   ground = down.z < -0.5f ? solid.free(from, {0, 0, -1}, 2.5f) : 2.5f;
@@ -26,12 +26,12 @@ Vec3 Wind::at(Vec3 place, bool flat) const {
   const Vec3 to = place - from;
   const float d = dot(to, down), ahead = std::max(d, 0.0f);
   const Vec3 side = to - down * d;
-  const float out = std::max(length(side), 1e-6f), wide = 0.05f + 0.14f * ahead, fast = 2 * first * std::min(1.0f, 0.24f / (ahead + 0.03f)), high = place.z - from.z + ground;
+  const float out = std::max(length(side), 1e-6f), wide = kind.stream[0] + 0.14f * ahead, fast = 2 * first * std::min(1.0f, kind.stream[1] / (ahead + kind.stream[2])), high = place.z - from.z + ground;
   const float gust = 0.75f + 0.5f * std::sin(moment_ * 23 + place.x * 31 + place.y * 17) * std::sin(moment_ * 9.1f + place.y * 40);
   Vec3 air;
   if (d > 0) air = down * (fast * std::exp(-(out / wide) * (out / wide)) * (ground < 2.4f ? std::clamp(high / 0.12f, 0.0f, 1.0f) : 1));
   if (ground < 2.4f && high > -0.05f && high < 0.3f) {
-    const float w = 0.05f + 0.14f * ground, much = 2 * first * std::min(1.0f, 0.24f / (ground + 0.03f)) * 0.9f * std::min(out / w, w / out) * std::exp(-std::max(high, 0.0f) / 0.07f) * gust;
+    const float w = kind.stream[0] + 0.14f * ground, much = 2 * first * std::min(1.0f, kind.stream[1] / (ground + kind.stream[2])) * 0.9f * std::min(out / w, w / out) * std::exp(-std::max(high, 0.0f) / kind.stream[3]) * gust;
     air.x += side.x / out * much; air.y += side.y / out * much;
     if (flat) air.z += 0.45f * much;
   }
@@ -42,7 +42,7 @@ Things::Things(const engine::StoredRoom& room, engine::Solid& solid_) : solid(so
   for (const engine::StoredRoom::Hanging& one : room.hangs) hung.push_back({one});
   for (const engine::Box& one : room.pieces) low = std::min(low, one.low.z);
   for (const engine::StoredRoom::Loose& about : room.loose) {
-    const float m = about.grams / 1000, PI = 3.14159265f;
+    const float m = about.grams / 1000;
     const Vec3 a = about.axis, half = about.half;
     engine::Feel feel;
     feel.kg = m; feel.grip = 0.4f; feel.spring = 0.25f; feel.rolls = 0.9f;
@@ -84,7 +84,7 @@ void Things::blow(const Wind& wind, Vec3 from, bool often) {
   if (!wind.any() || !often) return;
   for (const One& one : all) {
     const engine::Moving now = solid.where(one.body);
-    if (!now.awake && length(now.at - from) > 2) continue;
+    if (!now.awake && length(now.at - from) > wind.reach()) continue;
     Vec3 twist;
     const Vec3 force = blown(one, now, wind, twist);
     if (!now.awake) { if (length(force) + length(twist) / std::max(one.size, 0.01f) < 0.3f * one.kg * GRAVITY) continue; solid.wake(one.body); }

@@ -9,6 +9,8 @@ import time
 
 import numpy as np
 
+from drone_nn.drones import told as chosen
+
 from .room_view import library
 
 EVERY = 1 / 40                                  # s between two times it is told what to sound like
@@ -32,7 +34,7 @@ class PreviewSound:
             self.tried = True
             try:
                 self.lib = library()
-                self.hearing = self.lib.hearing_start()
+                self.hearing = self.lib.hearing_start(chosen())
             except OSError as problem:
                 print("The drones can't be heard:", problem, file=sys.stderr)
         if not self.hearing:
@@ -52,6 +54,7 @@ class PreviewSound:
             self.lib.hearing_quiet(self.hearing)
 
     def close(self):
-        hearing, self.hearing = self.hearing, None
+        """Until it is next to be heard: then it is that of the chosen drone."""
+        hearing, self.hearing, self.tried, self.on = self.hearing, None, False, False
         if hearing:
             self.lib.hearing_end(hearing)

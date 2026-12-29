@@ -48,6 +48,7 @@ The list comes from a game dev power pack on augmentclaude.com. We have not used
 
 Everything marked In or Partly is there too, in `engine/shaders/` and `engine/look.cpp`. Names that differ:
 
+- The drone is no part of a room: `flying/craft.cpp` reads the chosen one's shapes and pictures from `assets/looks/<drone>/`, made by `blender/look_of.py`, and its figures from the app (`flying/kind.cpp`). The drone that is still in a room's files is left out
 - Surfaces: `surface.frag`, built once for each kind (`SURFACES` in `CMakeLists.txt`)
 - Order of drawing: `Look::draw`. Sun, then lamps, then reflections, a little of each per frame
 - Numbers for time of day, weather and eyes: `daylight.cpp`
@@ -90,6 +91,10 @@ Aim: 120 FPS, never below 60, at 2560x1600, at all times of day, inside and out.
 - Pictures wider than 256 dots are pressed in blocks (`press.cpp`: BC7, BC5, BC4), on the threads that load them. Half a gigabyte less in a workshop
 - `Around` (light on the drone and loose things) reads the stored light as if it were memory (`File::open`), not with a call for each number
 - The app gets a picture while the next is already being drawn (`ask` and `answer` in `platform.h`)
+
+The scanner's 3D points (`cloud.cpp` and `points.vert` in the engine, `scan.cpp` in `flying/`): they are kept in a texture and one draw call makes six corners for each, so
+262,144 cost one call. Only the layers of the texture that changed are sent. Their rays, about 1,700 a picture, are worked out in a thread beside
+the drawing: the solid world may not change until `wait`. Over the camera's picture a first pass draws a cube for each into depth only, so near points hide far ones.
 
 The network's own cameras (`drone_nn/eyes.py`) leave out what a camera can't see and draw near things first. With the nice view on and all drones shown,
 the preview's five flying processes take turns on the graphics card (`_take_turns` in `preview/flyer.py`), so the picture stays quick and the drones fly in slow motion.

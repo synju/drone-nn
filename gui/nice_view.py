@@ -18,6 +18,7 @@ import numpy as np
 from PySide6.QtCore import QObject, QProcess, Qt, QTimer, Signal
 
 from drone_nn import dress, surroundings
+from drone_nn import hardware as hw
 from drone_nn.config import ROOT
 
 from . import room_maker
@@ -34,9 +35,10 @@ class Watching(RoomView):
 
     KIND = "watching"
 
-    def __init__(self, parent, state):
+    def __init__(self, parent, state, points):
         super().__init__(parent)
-        self.state = state
+        self.state, self.points = state, points
+        self.pointed = None                     # the points the engine has
         self.setAttribute(Qt.WA_TransparentForMouseEvents)      # the picture takes mouse and keys
         self.setFocusPolicy(Qt.NoFocus)
         self.full = True                        # no frame round it: the picture has none
@@ -48,6 +50,11 @@ class Watching(RoomView):
         now = np.frombuffer(self.state(self._since()), np.float32)
         if len(now):
             self.lib.watching_now(self.flying, now.ctypes.data_as(REAL), len(now))
+        points = self.points()
+        if points is not self.pointed:
+            self.pointed = points
+            told = np.empty((0, 3), np.float32) if points is None else np.ascontiguousarray(points, np.float32)
+            self.lib.watching_points(self.flying, told.ctypes.data_as(REAL), len(told), hw.MAP_CELL)
 
     def _since(self):
         """Seconds since the last time."""
@@ -66,7 +73,7 @@ class Watching(RoomView):
 
     def dye(self, colours):
         if self._start():
-            for k, part in enumerate(dress.PARTS):
+            for k, part in enumerate(hw.PARTS):
                 colour = (ctypes.c_float * 3)(*dress.light(colours[part])) if part in colours else None
                 self.lib.watching_dye(self.flying, k, colour)
 
@@ -83,10 +90,10 @@ class NiceView(QObject):
     shown = Signal(bool)                        # it covers the plain picture, or no longer
     told = Signal(str)                          # what it is doing, "" for nothing
 
-    def __init__(self, picture, state):
-        """state(seconds): where everything is now, as bytes. See worker.py."""
+    def __init__(self, picture, state, points):
+        """state(seconds): where everything is now, as bytes; points(): of the 3D map, or None. See worker.py."""
         super().__init__(picture)
-        self.picture, self.state = picture, state
+        self.picture, self.state, self.points = picture, state, points
         self.name = self.view = self.maker = None
         self.time = ""                          # of day, "" for the room's own
         self.head, self.colours = "", {}        # the droid's head on its drones, "" for none; see dress.py
@@ -151,7 +158,7 @@ class NiceView(QObject):
         os.utime(os.path.join(ROOMS, self.name))        # used now: the last to be thrown away
         self._tidy()
         if self.view is None:
-            view = self.view = Watching(self.picture, self.state)
+            view = self.view = Watching(self.picture, self.state, self.points)
             view.told.connect(self._on_told)
             self.picture.page = view
             self._cover(False)

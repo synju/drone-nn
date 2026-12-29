@@ -16,12 +16,13 @@ import numpy as np
 from OpenGL import GL as gl
 
 from . import hardware as hw
+from .mapped import MapPictures
 from .room_view import (FAR, NEAR, OVER, SAMPLES, WIDE, RoomView, _Batch, _make_shadow, _material, _program, _send,
                         _row, beams_of, measure)
 
 import conditions                                       # noqa: E402  (room_view finds it)
 
-FILM = 200                          # pixels drawn per picture each way, before the lens
+FILM = 200                          # pixels drawn per picture from top to bottom, before the lens
 SHADOW = 2048                       # over the whole plot
 ACROSS = 8                          # pictures side by side on the film
 MANY = 48                           # pictures drawn at a time
@@ -32,8 +33,8 @@ GROUNDS = ("concrete_floor_worn_001", "hangar_concrete_floor", "dirty_concrete",
 SURFACES = ("factory_brick", "concrete_wall_008", "rusty_painted_metal", "plywood", "weathered_planks",
             "white_rough_plaster", "yellow_plaster", "blue_metal_plate", "red_brick_03", "rough_wood")
 
-# The lens: softens and bends the picture, darkens its corners, and reads its rows one after
-# another while the drone turns. Four pixels of the sensor each way make one of ours.
+# The lens: softens and bends the picture, darkens its corners, and smears it while the drone turns: some
+# cameras also read their rows one after another. Several pixels of the sensor each way make one of ours.
 LENS = """#version 430
 in vec2 uv;
 uniform sampler2D film;
@@ -41,25 +42,26 @@ uniform vec2 corner, size;              // of this picture on the film
 uniform vec3 spin;                      // of the camera about its right, up and back, rad/s
 uniform vec4 lens;                      // half the view, bend, seconds to read all rows, seconds of light
 uniform float wide;
-uniform int side;
+uniform vec2 dots, shape;               // pixels across and down; how much wider and higher it is than high
 out vec4 result;
 void main() {
-    float sum = 0.0;
-    vec2 pixel = floor(uv * side);
+    vec3 sum = vec3(0.0);
+    vec2 pixel = floor(uv * dots);
     for (int k = 0; k < 16; k++) {
         vec2 part = (vec2(k % 4, k / 4) + 0.5) / 4.0;
-        vec2 p = (pixel + mix(vec2(-0.09), vec2(1.09), part)) * 2.0 / side - 1.0;
+        vec2 p = (pixel + mix(vec2(-0.09), vec2(1.09), part)) * 2.0 / dots - 1.0;
         float row = (p.y + 1.0) / 2.0;
+        p *= shape;
         p *= 1.0 + lens.y * dot(p, p);
         vec3 d = vec3(p * lens.x, -1.0);
         float late = -row * lens.z + (float((k * 7) % 16) / 15.0 - 1.0) * lens.w;
         d += late * cross(spin, d);
-        vec2 at = d.xy / -d.z / (lens.x * wide) * 0.5 + 0.5;
-        at = clamp(at, 0.5 / 200.0, 1.0 - 0.5 / 200.0);
-        sum += dot(texture(film, corner + at * size).rgb, vec3(0.299, 0.587, 0.114));
+        vec2 at = d.xy / -d.z / (lens.x * wide * shape) * 0.5 + 0.5;
+        at = clamp(at, 0.5 / (200.0 * shape), 1.0 - 0.5 / (200.0 * shape));
+        sum += texture(film, corner + at * size).rgb;
     }
-    vec2 o = (uv * 2.0 - 1.0) * lens.x;
-    result = vec4(sum / 16.0 * pow(1.0 + dot(o, o), -0.9), 0, 0, 1);
+    vec2 o = (uv * 2.0 - 1.0) * shape * lens.x;
+    result = vec4(sum / 16.0 * pow(1.0 + dot(o, o), -0.9), 1);
 }"""
 
 
@@ -75,6 +77,7 @@ class Eyes(RoomView):
         self._own_parts()
         self._make_film()
         self.some_orders = gl.glGenBuffers(1)
+        self.mapped = MapPictures(_program, MANY) if hw.MAP_CELL else None
 
     # ---- the drone's own parts ------------------------------------------------ #
     def _own_parts(self):
@@ -151,10 +154,10 @@ class Eyes(RoomView):
 
     def _draw_seen(self, view, eye, axes):
         """What this camera can see of its surroundings, the near things first; and the drone's own parts."""
-        batch, side = view.batch, hw.EYE_HALF * WIDE
+        batch, side = view.batch, hw.EYE_HALF * WIDE * np.array((hw.EYE_SHAPE, 1.0))
         there = (view.middle - eye) @ axes          # to the right, up and back
-        slack = view.radius * math.hypot(1, side)
-        seen = (np.abs(there[:, :2]) <= -side * there[:, 2:] + slack[:, None]).all(1) & (there[:, 2] < view.radius)
+        slack = view.radius[:, None] * np.hypot(1, side)
+        seen = (np.abs(there[:, :2]) <= -side * there[:, 2:] + slack).all(1) & (there[:, 2] < view.radius)
         solid = np.flatnonzero(seen[:batch.solid])
         solid = solid[np.argsort((np.linalg.norm(there[solid], axis=1) - view.radius[solid]))]
         clear = batch.solid + np.flatnonzero(seen[batch.solid:])
@@ -166,9 +169,9 @@ class Eyes(RoomView):
 
     # ---- the pictures ------------------------------------------------------------ #
     def _make_film(self):
-        side, down = hw.EYE_SIDE, -(-MANY // ACROSS)
-        self.film_size = ACROSS * FILM, down * FILM
-        self.small_size = ACROSS * side, down * side
+        down, self.film_wide = -(-MANY // ACROSS), round(FILM * hw.EYE_SHAPE)
+        self.film_size = ACROSS * self.film_wide, down * FILM
+        self.small_size = ACROSS * hw.EYE_WIDE, down * hw.EYE_SIDE
         self.sharp, self.soft, self.small = gl.glGenFramebuffers(3)
         colour, depth = gl.glGenRenderbuffers(2)
         self.film, small = gl.glGenTextures(2)
@@ -176,7 +179,7 @@ class Eyes(RoomView):
             gl.glBindRenderbuffer(gl.GL_RENDERBUFFER, buffer)
             gl.glRenderbufferStorageMultisample(gl.GL_RENDERBUFFER, SAMPLES, kind, *self.film_size)
         for texture, kind, size, smooth in ((self.film, gl.GL_RGBA16F, self.film_size, gl.GL_LINEAR),
-                                            (small, gl.GL_R32F, self.small_size, gl.GL_NEAREST)):
+                                            (small, gl.GL_RGBA32F, self.small_size, gl.GL_NEAREST)):
             gl.glBindTexture(gl.GL_TEXTURE_2D, texture)
             gl.glTexStorage2D(gl.GL_TEXTURE_2D, 1, kind, *size)
             gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, smooth)
@@ -189,7 +192,7 @@ class Eyes(RoomView):
             gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0, gl.GL_TEXTURE_2D, texture, 0)
 
     def look(self, who, pos, rot, spin, most, lamps, levels):
-        """(k, side, side) how bright each pixel is, before exposure, top row first. One
+        """(k, side, wide, 3) how bright each pixel is in red, green and blue, before exposure, top row first. One
         entry per camera: its drone, where that is, which way (body to world) and how fast it
         turns (drone's frame); ``most``: 4 / its exposure, brighter is white anyway; ``lamps`` (k, 2): how
         bright its own lights are; ``levels`` (k, 3): how much light there is, see room_light.sensed."""
@@ -203,16 +206,16 @@ class Eyes(RoomView):
         body = m.cam_bodyid[camera]
         offset = m.body_pos[body] + m.cam_pos[camera]
         frame = m.cam_mat0[camera].reshape(3, 3)        # right, up, back in the drone's frame
-        half, side = hw.EYE_HALF, hw.EYE_SIDE
+        half, side, across, wide = hw.EYE_HALF, hw.EYE_SIDE, hw.EYE_WIDE, self.film_wide
         f = 1 / (half * WIDE)
-        lens = np.array(((f, 0, 0, 0), (0, f, 0, 0), (0, 0, (FAR + NEAR) / (NEAR - FAR), 2 * FAR * NEAR / (NEAR - FAR)), (0, 0, -1, 0)))
+        lens = np.array(((f / hw.EYE_SHAPE, 0, 0, 0), (0, f, 0, 0), (0, 0, (FAR + NEAR) / (NEAR - FAR), 2 * FAR * NEAR / (NEAR - FAR)), (0, 0, -1, 0)))
         gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self.sharp)
         used = self.film_size[0], -(-len(who) // ACROSS) * FILM        # only as much of the film as these need
         gl.glEnable(gl.GL_SCISSOR_TEST)
         gl.glScissor(0, 0, *used)
         gl.glClear(gl.GL_DEPTH_BUFFER_BIT)
         for k, i in enumerate(who):
-            spot = (k % ACROSS) * FILM, (k // ACROSS) * FILM, FILM, FILM
+            spot = (k % ACROSS) * wide, (k // ACROSS) * FILM, wide, FILM
             gl.glViewport(*spot)
             gl.glScissor(*spot)
             axes = rot[k] @ frame
@@ -242,22 +245,31 @@ class Eyes(RoomView):
         gl.glActiveTexture(gl.GL_TEXTURE0)
         gl.glBindTexture(gl.GL_TEXTURE_2D, self.film)
         self._set(p, "film", gl.glUniform1i, 0)
-        self._set(p, "size", gl.glUniform2f, FILM / self.film_size[0], FILM / self.film_size[1])
+        self._set(p, "size", gl.glUniform2f, wide / self.film_size[0], FILM / self.film_size[1])
         self._set(p, "wide", gl.glUniform1f, WIDE)
-        self._set(p, "side", gl.glUniform1i, side)
+        self._set(p, "dots", gl.glUniform2f, across, side)
+        self._set(p, "shape", gl.glUniform2f, hw.EYE_SHAPE, 1.0)
         gl.glDisable(gl.GL_DEPTH_TEST)
         gl.glBindVertexArray(self.blank)
         for k in range(len(who)):
             x, y = k % ACROSS, k // ACROSS
-            gl.glViewport(x * side, y * side, side, side)
-            self._set(p, "corner", gl.glUniform2f, x * FILM / self.film_size[0], y * FILM / self.film_size[1])
+            gl.glViewport(x * across, y * side, across, side)
+            self._set(p, "corner", gl.glUniform2f, x * wide / self.film_size[0], y * FILM / self.film_size[1])
             self._set(p, "spin", gl.glUniform3f, *(frame.T @ spin[k]))
             seconds = hw.eye_time(4.0 / most[k], self.seen[who[k]].scene.lumens)     # `most` is 4 / its exposure
             self._set(p, "lens", gl.glUniform4f, half, hw.EYE_BEND, hw.EYE_READ, seconds)
             gl.glDrawArrays(gl.GL_TRIANGLES, 0, 3)
         gl.glEnable(gl.GL_DEPTH_TEST)
         down = -(-len(who) // ACROSS)
-        small = np.empty((down * side, self.small_size[0]), np.float32)
-        gl.glReadPixels(0, 0, self.small_size[0], down * side, gl.GL_RED, gl.GL_FLOAT, small)
-        tiles = small.reshape(down, side, ACROSS, side).transpose(0, 2, 1, 3).reshape(-1, side, side)
+        small = np.empty((down * side, self.small_size[0], 3), np.float32)
+        gl.glReadPixels(0, 0, self.small_size[0], down * side, gl.GL_RGB, gl.GL_FLOAT, small)
+        tiles = small.reshape(down, side, ACROSS, across, 3).transpose(0, 2, 1, 3, 4).reshape(-1, side, across, 3)
         return tiles[:len(who), ::-1]
+
+    def far(self, maps, who, pos, rot):
+        """(k, side, wide) how close the 3D maps say everything in their pictures is, see mapped.py. ``pos``, ``rot``: where
+        and how turned the drones believe they are."""
+        self.context.make_current()
+        m, camera = self.model, self.model.camera("front").id
+        offset, frame = m.body_pos[m.cam_bodyid[camera]] + m.cam_pos[camera], m.cam_mat0[camera].reshape(3, 3)
+        return self.mapped.look(maps, who, pos + rot @ offset, rot @ frame)

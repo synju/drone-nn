@@ -36,9 +36,9 @@ class Battery(QWidget):
         super().__init__(parent)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setFont(bold(self))
-        self.charge, self.volts = 1.0, 4.2
+        self.charge, self.volts = 1.0, 25.2
         size = QFontMetrics(self.font())
-        self.setFixedSize(60 + size.horizontalAdvance("100%") + 8 + size.horizontalAdvance("4.20 V") + 10, size.height() + 12)
+        self.setFixedSize(60 + size.horizontalAdvance("100%") + 8 + size.horizontalAdvance("25.2 V") + 10, size.height() + 12)
         self.hide()
 
     def show_charge(self, charge, volts):
@@ -58,7 +58,7 @@ class Battery(QWidget):
         paint.drawText(QRectF(60, 0, size.horizontalAdvance("100%"), self.height()), Qt.AlignRight | Qt.AlignVCenter,
                        f"{math.ceil(100 * self.charge)}%")
         paint.setPen(QColor(255, 255, 255, 190))
-        paint.drawText(QRectF(0, 0, self.width() - 10, self.height()), Qt.AlignRight | Qt.AlignVCenter, f"{self.volts:.2f} V")
+        paint.drawText(QRectF(0, 0, self.width() - 10, self.height()), Qt.AlignRight | Qt.AlignVCenter, f"{self.volts:.{2 if self.volts < 10 else 1}f} V")
 
 
 class Slider(QWidget):

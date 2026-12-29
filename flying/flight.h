@@ -1,4 +1,4 @@
-// Flies the drone the way the training does (drone_nn/hardware.py has the source of every figure): four motors with their
+// Flies the drone the way the training does, whichever it is (kind.h): four motors with their
 // delay, air drag, lift near surfaces, and the real weight. On top of that sits a stabiliser like the real drone's, so
 // letting go levels it and holds it. What it touches is worked out by the engine.
 #pragma once
@@ -8,18 +8,9 @@
 #include <vector>
 
 #include "engine/solid.h"
+#include "kind.h"
 
 namespace drone {
-
-using engine::Vec3;
-
-constexpr float TICK = 0.001f, GRAVITY = 9.81f, MASS = 0.0435f, ARM = 0.0325f;
-constexpr std::array<float, 4> SPINS{1, -1, 1, -1};
-constexpr std::array<std::array<float, 2>, 4> MOTORS{{{1, -1}, {-1, -1}, {-1, 1}, {1, 1}}};       // m1 to m4: front right, rear right, rear left, front left
-constexpr float BLADE = 0.0256f, BLADES_AT = 0.0168f;             // how far a propeller reaches, and how high it is, m
-
-float thrustAt(float rpm);
-float hoverRpm();
 
 /** right, ahead: held speeds; leanRight, leanAhead: leans as long as it is held; climb, turn; all -1 to 1. top, strafe: the
  *  fastest it may fly ahead and sideways, m/s; spin: and turn, rad/s. boost: extra acceleration the way it is steered, or
@@ -33,8 +24,9 @@ struct Press { Vec3 at, way; float much; };
 
 class Flight {
 public:
-  /** Stands it down there, switched off, with a full battery. */
-  Flight(engine::Solid& solid_, Vec3 start_, float turn_);
+  /** Stands it down there, switched off, with a full battery. The kind has to stay. */
+  Flight(const Kind& kind_, engine::Solid& solid_, Vec3 start_, float turn_);
+  const Kind& kind;
 
   void reset();
   /** Puts it there at once, hanging still in the air with its motors on. The battery stays as it is. */
@@ -55,7 +47,7 @@ public:
   Vec3 w;                                         // how it spins, seen from itself
   std::array<float, 4> rpm{}, angle{0, 1, 2, 3}, lift{1, 1, 1, 1};
   bool on = false, flown = false, crashed = false, landed = true, grounded = true;
-  float charge = 1, volts = 4.2f, slide = 0;
+  float charge = 1, volts = 0, slide = 0;
   std::array<float, 2> lit{};
   std::vector<Hit> hits;
   std::vector<Press> pressed;

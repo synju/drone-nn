@@ -1,4 +1,4 @@
-"""The training stages, from taking off to landing on three motors.
+"""The training stages, from taking off to landing on three motors, and a last one to get ready for a real drone.
 
 ``start``: on the "floor", in the "air", or "rough" (half on the floor, half thrown).
 ``goal``: hover "above" the start, facing the next spot, or hover at a random "height", at one "point" or a row of
@@ -23,6 +23,11 @@ class Stage(NamedTuple):
     def lands(self):
         return self.goal in ("land", "fall")
 
+    @property
+    def draws_itself(self):
+        """The red dot is where a real drone would draw it: where it thinks the next spot is."""
+        return self.key == "real"
+
 
 ENV = {
     "target_distance": 1.0,             # m, furthest a new target appears
@@ -37,16 +42,18 @@ ENV = {
 REWARDS = {
     "progress": 2.0,                    # per metre closer
     "near": 1.0,                        # per second at the target (fades with distance)
-    "face": 0.5,                        # per second facing where it goes, once there the next spot
+    "center": 0.5,                      # per second with the next spot between the two lines in its picture
     "reached": 5.0,                     # each target, or landing
 }
 PENALTIES = {
     "crash": 10.0,                      # each
     "floor": 0.5,                       # per second standing on the floor
+    "off_center": 0.5,                  # per second without the next spot between the two lines
     "tilt": 0.2,                        # per second at 90 degrees
     "spin": 0.02,                       # per second, per rad/s of rotation
     "jerk": 0.05,                       # per full-range motor change
 }
+OPTIONAL = {"off_center"}               # switched off until you want them
 
 
 def _stage(key, name, start, goal, env=(), rewards=()):
@@ -68,10 +75,13 @@ STAGES = (
     # Hovering over the spot must not pay better than landing on it.
     _stage("land", "Land and switch off", "air", "land",
            {"target_distance": 2.0, "hold_time": 0.5, "flight_time": 20.0},
-           {"near": 0.0, "face": 0.0, "reached": 10.0, "floor": 0.0}),
+           {"near": 0.0, "center": 0.0, "off_center": 0.0, "reached": 10.0, "floor": 0.0}),
     # On three motors it cannot help spinning, and coming down anywhere will do.
     _stage("dead", "A dead motor: come down safely", "air", "fall",
            {"reach_radius": 2.0, "hold_time": 0.5, "flight_time": 10.0},
-           {"near": 0.0, "face": 0.0, "reached": 10.0, "floor": 0.0, "tilt": 0.0, "spin": 0.0}),
+           {"near": 0.0, "center": 0.0, "off_center": 0.0, "reached": 10.0, "floor": 0.0, "tilt": 0.0, "spin": 0.0}),
+    # The last thing before a real one.
+    _stage("real", "The red dot as on a real drone", "floor", "points",
+           {"target_distance": 3.0, "flight_time": 30.0}),
 )
 KEYS = tuple(stage.key for stage in STAGES)

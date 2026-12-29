@@ -9,13 +9,13 @@
 #include <vector>
 
 #include "engine/platform.h"
-#include "flight.h"
+#include "kind.h"
 
 namespace drone {
 
 class Sound {
 public:
-  Sound();
+  explicit Sound(const Kind& kind);
   /** One drone. near: how loud from here (1 = close by); sides: where each motor is, -1 left to 1 right; speed, slide: how fast it
    *  flies and scrapes, m/s; hard: how hard it hit something since the last time, m/s; blade: with a propeller. */
   struct Heard { int who; float near; std::array<float, 4> sides, rpm; float speed = 0, slide = 0, hard = 0; bool blade = false; };
@@ -54,6 +54,7 @@ private:
   float hiss() { dice ^= dice << 13; dice ^= dice >> 17; dice ^= dice << 5; return static_cast<float>(dice) / 2147483648.0f - 1; }
 
   std::mutex lock;                                // for all of it
+  float hover;                                    // rpm
   std::vector<float> wave;
   Soft all;
   std::vector<Voice> voices;

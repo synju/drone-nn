@@ -4,11 +4,13 @@ Each drone flies in a random room, another one every flight, see rooms.py (or ov
 ground, with obstacles if wanted). What it has to do there is a stage of stages.py. Standing
 on the floor and touching it gently is fine; touching anything else is a crash.
 
-The motors, battery, lasers, lights and position error behave like the real parts, see
+The motors, battery, scanner, lights and position error behave like the real parts, see
 hardware.py. The network only gets what a real drone would know; rewards and crashes use
 the truth.
 
-Observation (411 numbers, all in the drone's own frame so heading does not matter):
+Which drone it is decides what it feels: see drones/, hardware.py and, for one that looks at the floor, floor_sense.py.
+
+Observation (all in the drone's own frame so heading does not matter; 474 numbers for the SUPER, 411 for the Crazyflie):
   0-2    target offset, metres (shortened to 2 m when further)
   3-5    which way is up (0, 0, 1 when level)
   6-8    velocity, m/s / 2
@@ -16,16 +18,19 @@ Observation (411 numbers, all in the drone's own frame so heading does not matte
   12     height above the ground, m / 2 (capped at 1)
   13-16  the previous action
   17-20  how fast each motor should be turning by now, 1 = full speed
-  21     battery voltage, (V - 3.7) / 0.5
+  21     battery voltage of one cell, (V - 3.7) / 0.5
   22-24  offset to the next spot, the same way as 0-2 (the target again when none comes after)
-  25     how close the downward laser sees something (0 = nothing within 2.9 m, 1 = touching)
-  26     1 when its own lights are switched on, 0 when not (not whether they work)
-  27-410 the six 3D sensors: front, back, left, right, up, down, 8 x 8 zones each, row by row
-         from the top left (0 = sees nothing, 1 = touching, and 4 m at 0)
+  then   only for one with a floor sense: how close the downward laser sees something (0 = nothing within 2.9 m, 1 = touching)
+  then   1 when its own lights are switched on, 0 when not (not whether they work)
+  rest   what is around, pictures of 8 x 8 zones, row by row from the top left (0 = sees nothing, 1 = touching). The SUPER has
+         six of its scanner (front, front left, back left, back, back right, front right; 0 is 6 m) and one of the distance
+         sensor looking down (0 is 4 m); the Crazyflie six of those sensors (front, back, left, right, up, down)
 
-``pictures`` (n, 80, 80) is what the drones' cameras last gave the network, 0 to 255.
+``pictures`` (n, layers, 80, 100 or 80) is what the drones' cameras last gave the network, 0 to 255: the picture (the SUPER's in
+colour, the Crazyflie's grey), what is drawn on it, two upright lines and a red dot on the next spot, and for the SUPER how far
+its 3D map says everything in it is, see hardware.eye_marked and mapped.py.
 
-Action (4 numbers, clipped to -1..1, motors m1-m4 as in crazyflie.xml):
+Action (4 numbers, clipped to -1..1, motors m1-m4 as in the drone's XML file):
   -1 = motor off, 0 = a quarter of the hover thrust, +1 = full thrust.
 """
 
@@ -37,40 +42,32 @@ import mujoco
 import numpy as np
 
 from . import hardware as hw
-from . import surroundings
-from .config import MAX_OBSTACLES, PHYSICS_HZ, XML_PATH
+from . import config, surroundings
+from .config import MAX_OBSTACLES, PHYSICS_HZ
+from .mapped import Maps
 from .room_light import RoomLight, choose, sensed
 from .rooms import Rooms
 from .stages import KEYS, STAGES
 
 NEXT_FROM = 22              # observations: where the next spot is
-LASERS_FROM = 25            # observations from here on are distances
-LIT = 26                    # whether its own lights are switched on
-DEPTH_FROM = 27             # and from here on those of the 3D sensors
+LIT = 25 + hw.FLOOR_SENSE   # whether its own lights are switched on
+DEPTH_FROM = LIT + 1        # observations from here on are distances
+PLAIN_FROM = 25 if hw.FLOOR_SENSE else DEPTH_FROM       # and from here on the network takes them as they are
 OBS_DIM = DEPTH_FROM + len(hw.DEPTHS) * hw.DEPTH_SIDE ** 2
 ACT_DIM = 4
 
 GUST_SECONDS = 0.5          # how quickly gusts change
-MIN_HEIGHT = 0.3            # m, lowest target
 MAX_HEIGHT = 3.0            # m, highest target
 NEXT_REACH = 2.0            # m, furthest a spot to only face appears
-NEXT_NEAREST = 0.5          # m along the floor, or it would be right above or below
-THERE = 0.5                 # m along the floor from the target: from here on it faces the next spot
-FACING = math.radians(15.0)     # how well it must face it to count, in the first stage
 NEAR_SCALE = 0.3            # m, how sharply the "near" reward fades
 LOST_MARGIN = 3.0           # m past the target distance = flown off
-ROTOR_HEIGHT = 0.013        # m, propellers above the drone's centre
-RANGER_SEES = np.array([1, 0, 0, 0, 0, 0], np.uint8)    # geom group 0: floor, obstacles
+RAYS_SEE = np.array([1, 0, 0, 0, 0, 0], np.uint8)    # geom group 0: floor, obstacles
 DOWN = np.array([0.0, 0.0, -1.0])
-START_CLEARANCE = 0.4       # m between a start in the air and the nearest obstacle
-FLOOR_CLEARANCE = 0.3       # m between a place on the floor and the nearest thing
-HOVER_HEIGHT = 0.5          # m, the first stage
-TOP_CLEARANCE = 0.3         # m between a hovering place and what is above it
 GENTLE = 0.6, 0.7           # m/s, and how upright, at most and least, to touch the floor
 ROUGHLY = 1.0, 0.5          # the same with a dead motor
+ROUNDS = 64                 # different rounds of the scanner to choose from
 OFF_RPM = 0.15 * hw.MAX_RPM     # slower than this, a motor counts as switched off
 STILL = 0.1                 # m/s, slower than this it has come to rest
-TARGET_CLEARANCE = 0.25     # m between a target and the nearest obstacle
 OUTSIDE = 0.4               # of the flights that start anywhere start in the yard; targets go wherever there is a way
 NEAR_WAY = 0.25             # of the flights start close to an open door or window, inside or outside
 THROUGH = 0.5               # of the targets close to one are on its other side
@@ -101,27 +98,33 @@ class FlightEnv:
     def __init__(self, n: int, control_hz: int, settings: dict, seed=None, room=None, start=0, first=0):
         self.n = int(n)
         self.rng = np.random.default_rng(seed)
-        self.model = mujoco.MjModel.from_xml_path(XML_PATH)
+        self.model = mujoco.MjModel.from_xml_path(config.xml_path())
         self.model.opt.timestep = 1.0 / PHYSICS_HZ
         self.data = [mujoco.MjData(self.model) for _ in range(self.n)]
         self.body = self.model.body("drone").id
-        self.mass = float(self.model.body_subtreemass[self.body])   # with all the decks
+        self.mass = float(self.model.body_subtreemass[self.body])   # with everything on it
         self.hover = self.mass * float(-self.model.opt.gravity[2]) / 4.0
         self.rotor_pos = np.array([self.model.site(f"m{k}").pos for k in range(1, 5)]) \
-            + (0.0, 0.0, ROTOR_HEIGHT)
+            + (0.0, 0.0, hw.ROTOR_HEIGHT)
         self.floor = self.model.geom("floor").id
         self.rooms = Rooms(self.model, self.body, self.n, self.rng, room)
         self.endless, self.first = room is not None, first
-        self.cone = hw.laser_cone()
         self.depth_rays = hw.depth_rays()
+        self.maps = self.scan_ways = None       # the 3D map of each drone, if it makes one
+        if hw.MAP_CELL:
+            self.maps, self.scan_ways = Maps(self.n), hw.scan_ways(ROUNDS, self.rng)
         self.power = hw.Power(self.n, 1.0 / PHYSICS_HZ)
         self.lamps = hw.Lamps(self.n)
         self.estimate = hw.Estimate(self.n)
-        # Where each sensor sits on the drone: its deck's place plus its own on the deck.
-        sites = [self.model.site(name).id
-                 for name in ("range_down", *(f"depth_{side}" for side in hw.DEPTHS))]
-        spots = self.model.body_pos[self.model.site_bodyid[sites]] + self.model.site_pos[sites]
-        self.ranger_pos, self.depth_pos = spots[0], spots[1:]
+        camera = self.model.camera("front").id          # where it sits on the drone, and its right, up and back
+        self.eye_pos = self._on_drone(self.model.cam_bodyid[camera], self.model.cam_pos[camera])
+        self.eye_axes = self.model.cam_mat0[camera].reshape(3, 3)
+        # Where each sensor sits on the drone: a scanner's pictures are all taken from one point.
+        scans, plain = len(hw.SCANS), hw.DEPTHS[len(hw.SCANS):]
+        self.depth_pos = np.array([self._place_of(name) for name in (*["scanner"] * scans, *(f"depth_{side}" for side in plain))])
+        self.depth_seconds = np.array([hw.SCAN_SECONDS if k < scans else hw.DEPTH_SECONDS for k in range(len(hw.DEPTHS))])
+        # Which of them read at the same moment: all of a scanner, else each has its own.
+        self.depth_turns = np.array([0] * scans + [k + bool(scans) for k in range(len(plain))])
         # Each obstacle's mocap slot, half height and the radius of a circle around it.
         self.shapes = []
         for k in range(MAX_OBSTACLES):
@@ -146,9 +149,6 @@ class FlightEnv:
         self.next = np.zeros((n, 3))        # the spot after the target
         self.dist = np.zeros(n)
         self.prev_action = np.zeros((n, ACT_DIM))
-        self.range = np.ones(n)             # downward laser, 1 = nothing in range
-        self.range_offset = np.zeros(n)
-        self.range_due = np.zeros(n)        # flight time of the next reading
         sensors = len(hw.DEPTHS)
         self.depth = np.zeros((n, sensors, hw.DEPTH_SIDE ** 2))     # 0 = sees nothing
         self.depth_due = np.zeros((n, sensors))
@@ -160,18 +160,16 @@ class FlightEnv:
         self.levels = np.ones((n, 3))       # how much of it there is now: see room_light.sensed
         self.full_glow = np.zeros((n, 2))   # lux from all around at full strength: from outside, and of the lamps
         self.shared = None                  # for watching: the light in the one room, see set_light()
-        self.shining = [None] * n           # the lamps and windows of its room, see _light_up
         self.zone = [None] * n              # which part of the plot it is in, see _find_light
         self.eyes = None                    # made when first needed
-        side = hw.EYE_SIDE
-        self.pictures = np.zeros((n, side, side), np.uint8)
+        self.pictures = np.zeros((n, hw.EYE_LAYERS, hw.EYE_SIDE, hw.EYE_WIDE), np.uint8)
         self.fresh = np.ones(n, dtype=bool)     # whose picture is another one than before
         self.final_pictures = self.pictures     # before any restart, like final_obs
         self.coming = np.zeros_like(self.pictures)      # taken, not with the network yet
         self.taken = np.full(n, np.inf)     # flight time when it arrives
         self.photo_due = np.zeros(n)
         self.gain = np.ones(n)              # the camera's exposure
-        self.stripes = np.zeros((n, side))
+        self.stripes = np.zeros((n, hw.EYE_WIDE))
         self.obstacles = [[] for _ in range(n)]     # (x, y, radius, top) per drone
         self.indoors = np.zeros(n, dtype=bool)
         self.wind = np.zeros((n, 3))        # steady part, as a fraction of the strength
@@ -184,15 +182,28 @@ class FlightEnv:
         self.time = np.zeros(n)
         # Totals for the flight in progress.
         self.score = np.zeros(n)
+        self.caught = np.zeros(n)           # seconds in the air with the next spot between the two lines
         self.targets = np.zeros(n, dtype=int)
         self.dist_sum = np.zeros(n)
         self.steps = np.zeros(n, dtype=int)
+        self.floor_sense = None
+        if hw.FLOOR_SENSE:
+            from .floor_sense import FloorSense
+            self.floor_sense = FloorSense(self, self._place_of("range_down"))
         self.homes, self.same_next = None, False
         if self.endless:
             self._find_homes(room, start)
         for i in range(n):
             self._start(i)
         self._first_pictures(range(n))
+
+    def _on_drone(self, body: int, pos):
+        """A place on a part of the drone, from its middle."""
+        return pos + (0.0 if body == self.body else self.model.body_pos[body])
+
+    def _place_of(self, name: str):
+        site = self.model.site(name).id
+        return self._on_drone(self.model.site_bodyid[site], self.model.site_pos[site])
 
     def set_control_hz(self, hz: int):
         self.substeps = max(1, round(PHYSICS_HZ / int(hz)))
@@ -202,6 +213,7 @@ class FlightEnv:
         """Take new task settings and reward weights (safe while flying)."""
         self.env = dict(settings["env"])
         self.chosen = KEYS.index(self.env["stage"])
+        self.lines = hw.eye_lines(self.env["center_lines"])
         self.values = settings["stages"]
         self.rooms.want(surroundings.shape(self.env))
         for i in range(self.n):
@@ -223,7 +235,7 @@ class FlightEnv:
         homes = [(np.array(self._start_place(i % self.n, STAGES[0], False)), turn)
                  for i, turn in enumerate(turns)]
         self.homes = homes[self.first:]
-        nexts = [self._near(i % self.n, np.array([*place[:2], HOVER_HEIGHT])) for i, (place, _) in enumerate(homes)]
+        nexts = [self._near(i % self.n, np.array([*place[:2], hw.HOVER_HEIGHT])) for i, (place, _) in enumerate(homes)]
         self.home_nexts = nexts[self.first:]
 
     def keep_next(self, on: bool):
@@ -232,6 +244,11 @@ class FlightEnv:
         for i in range(self.n):
             if STAGES[self.stage[i]].goal == "above":
                 self.next[i] = self._pick_next(i)
+
+    def set_lamps(self, wanted):
+        """For watching: the drones' two lights, see Lamps.wanted."""
+        self.lamps.wanted = wanted
+        self.lamps.step(0.0, self.time, self.power.volts, self.lux(), self.rng)
 
     def move(self, room: int, start: int):
         """Everyone to another room, or to another start in the same one."""
@@ -278,26 +295,31 @@ class FlightEnv:
         self.power.start(i, self.hover if flying else 0.0, rng)
         self.grounded[i] = not flying
         self._plan_fault(i, stage)
-        self.estimate.start(i, self.pos[i, 2], rng)
+        unsure = self.estimate.start(i, self.pos[i, 2], rng)
         self._place_obstacles(i)
-        self.range_offset[i] = rng.uniform(-hw.RANGER_OFFSET, hw.RANGER_OFFSET)
         self.shine[i] = rng.uniform(*hw.DEPTH_SHINE, SURFACES)
         self.light[i] = rng.uniform()
-        self.range_due[i] = self.depth_due[i] = 0.0
-        self._sense(i)
+        self.depth_due[i] = 0.0
+        if self.maps:                           # the scanner has been on for a while
+            self.maps.clear(i, self.pos[i])
+            for _ in range(hw.MAP_BEFORE - 1):
+                self.depth_due[i, :len(hw.SCANS)] = 0.0
+                self._look([i])
+            self.depth_due[i] = 0.0
         self._look([i])
+        if self.floor_sense:
+            self.floor_sense.start(i, unsure)
         # From here on every sensor reads at its own moments.
-        self.range_due[i] = hw.RANGER_SECONDS * rng.uniform()
-        self.depth_due[i] = hw.DEPTH_SECONDS * rng.uniform(size=len(hw.DEPTHS))
+        self.depth_due[i] = self.depth_seconds * rng.uniform(size=self.depth_turns[-1] + 1)[self.depth_turns]
 
         heading = rng.uniform(-math.pi, math.pi)
         self.wind[i] = rng.uniform(0.3, 1.0) * np.array(
             [math.cos(heading), math.sin(heading), 0.0])
         self.gust[i] = 0.0
         self.prev_action[i] = 0.0 if flying else -1.0
-        self.score[i] = self.dist_sum[i] = 0.0
+        self.score[i] = self.dist_sum[i] = self.caught[i] = 0.0
         self.targets[i] = self.steps[i] = 0
-        self.stripes[i] = rng.uniform(-0.0004, 0.0004, hw.EYE_SIDE)
+        self.stripes[i] = rng.uniform(-0.0004, 0.0004, hw.EYE_WIDE)
         self._enter(i)
         self._light_up(i)
         self._set_target(i, self._pick(i, self.pos[i]))
@@ -327,21 +349,21 @@ class FlightEnv:
         for _ in range(ROOM_TRIES):
             room = self.rooms.renew(i, kind)
             if flying and not stage.lands:
-                place = room.near_way(0.5, 2.0, START_CLEARANCE) if room.rng.random() < NEAR_WAY else None
+                place = room.near_way(0.5, 2.0, hw.START_CLEARANCE) if room.rng.random() < NEAR_WAY else None
                 if place is None:
-                    place = room.spot(lowest=0.5, highest=2.0, gap=START_CLEARANCE, outside=OUTSIDE)
+                    place = room.spot(lowest=0.5, highest=2.0, gap=hw.START_CLEARANCE, body=hw.BODY, outside=OUTSIDE)
                 if place is not None:
                     return place
                 continue
             place = self._floor_place(i)
             if place is None:
                 continue
-            over = room.rays(place + (0.0, 0.0, 0.05), [(0.0, 0.0, 1.0)], 4.0)[0] + place[2]
-            self.headroom[i] = min(over - TOP_CLEARANCE, 2.0)
-            if self.headroom[i] < 0.8:
+            over = room.rays(place + (0.0, 0.0, hw.TOP), [(0.0, 0.0, 1.0)], 4.0)[0] + place[2]
+            self.headroom[i] = min(over - hw.TOP_CLEARANCE, 2.0)
+            if self.headroom[i] < hw.HEADROOM:
                 continue
             if flying:                          # above a place to land on
-                place[2] = rng.uniform(0.6, min(self.headroom[i], 1.8))
+                place[2] = rng.uniform(hw.LANDS_FROM, min(self.headroom[i], 1.8))
             return place
         raise RuntimeError("no room had space for the drone to start in")
 
@@ -349,10 +371,10 @@ class FlightEnv:
         """A free place on the floor, in plain view of ``near``. None if there is none."""
         room = self.rooms[i]
         for _ in range(10):
-            low, high = FLOOR_CLEARANCE + 0.001, FLOOR_CLEARANCE + 0.02
-            place = room.near_way(low, high, FLOOR_CLEARANCE) if near is None and room.rng.random() < NEAR_WAY else None
+            low, high = hw.FLOOR_CLEARANCE + 0.001, hw.FLOOR_CLEARANCE + 0.02
+            place = room.near_way(low, high, hw.FLOOR_CLEARANCE) if near is None and room.rng.random() < NEAR_WAY else None
             if place is None:
-                place = room.spot(near, reach, low, high, FLOOR_CLEARANCE, outside=OUTSIDE)
+                place = room.spot(near, reach, low, high, hw.FLOOR_CLEARANCE, body=hw.BODY, outside=OUTSIDE)
             if place is None:
                 return None
             place[2] = self.rooms.rest
@@ -372,19 +394,19 @@ class FlightEnv:
         count = min(int(self.env["obstacles"]), MAX_OBSTACLES)
         for k in rng.permutation(MAX_OBSTACLES)[:count]:
             slot, half, radius = self.shapes[k]
-            near = radius + START_CLEARANCE
+            near = radius + hw.START_CLEARANCE
             away = math.sqrt(rng.uniform(near ** 2, max(area, near + 0.5) ** 2))
             side, turn = rng.uniform(-math.pi, math.pi, 2)
             x, y = away * math.cos(side), away * math.sin(side)
             d.mocap_pos[slot] = (x, y, half)
             d.mocap_quat[slot] = (math.cos(turn / 2), 0.0, 0.0, math.sin(turn / 2))
             self.obstacles[i].append((x, y, radius, 2.0 * half))
-        mujoco.mj_kinematics(self.model, d)     # so the lasers see them right away
+        mujoco.mj_kinematics(self.model, d)     # so the scanner sees them right away
 
     def _blocked(self, i: int, point) -> bool:
         """True when ``point`` is inside or right next to an obstacle."""
-        return any(point[2] < top + TARGET_CLEARANCE
-                   and math.hypot(point[0] - x, point[1] - y) < radius + TARGET_CLEARANCE
+        return any(point[2] < top + hw.TARGET_CLEARANCE
+                   and math.hypot(point[0] - x, point[1] - y) < radius + hw.TARGET_CLEARANCE
                    for x, y, radius, top in self.obstacles[i])
 
     def _pick(self, i: int, here):
@@ -392,10 +414,10 @@ class FlightEnv:
         reach, goal = float(self.v["target_distance"][i]), STAGES[self.stage[i]].goal
         start, here = here, here.copy()
         if goal in ("above", "height", "fall"):
-            here[2] = {"above": HOVER_HEIGHT, "fall": self.rooms.rest}.get(goal) \
-                or self.rng.uniform(MIN_HEIGHT, self.headroom[i])
+            here[2] = {"above": hw.HOVER_HEIGHT, "fall": self.rooms.rest}.get(goal) \
+                or self.rng.uniform(hw.MIN_HEIGHT, self.headroom[i])
             return here
-        here[2] = max(here[2], MIN_HEIGHT)      # the view from just above the floor
+        here[2] = max(here[2], hw.MIN_HEIGHT)      # the view from just above the floor
         if goal == "land":
             point = self._floor_place(i, here, reach) if self.indoors[i] else None
             if point is None:                   # straight down is always free
@@ -403,15 +425,15 @@ class FlightEnv:
                 point[2] = self.rooms.rest
             return point
         if self.indoors[i]:
-            point = self._hidden(i, here, reach) if goal == "behind" else self.rooms[i].through(here, reach, TARGET_CLEARANCE) if self.rng.uniform() < THROUGH else None
+            point = self._hidden(i, here, reach) if goal == "behind" else self.rooms[i].through(here, reach, hw.TARGET_CLEARANCE, hw.BODY) if self.rng.uniform() < THROUGH else None
             if point is None:
-                point = self.rooms[i].spot(here, reach, MIN_HEIGHT, MAX_HEIGHT, TARGET_CLEARANCE)
+                point = self.rooms[i].spot(here, reach, hw.MIN_HEIGHT, MAX_HEIGHT, hw.TARGET_CLEARANCE, hw.BODY)
             return here if point is None else point     # hemmed in: staying put is safest
         for _ in range(50):
             way = self.rng.normal(size=3)
             way /= np.linalg.norm(way) + 1e-9
             point = start + way * self.rng.uniform(min(0.2, reach), reach)
-            point[2] = np.clip(point[2], MIN_HEIGHT, MAX_HEIGHT)
+            point[2] = np.clip(point[2], hw.MIN_HEIGHT, MAX_HEIGHT)
             if not self._blocked(i, point):
                 break
         else:                                   # hemmed in: straight above is safest
@@ -435,20 +457,20 @@ class FlightEnv:
         """A random free spot nearby, not right above or below."""
         if self.indoors[i]:
             for _ in range(10):
-                point = self.rooms[i].spot(here, NEXT_REACH, MIN_HEIGHT, MAX_HEIGHT, TARGET_CLEARANCE)
-                if point is not None and math.hypot(*(point - here)[:2]) >= NEXT_NEAREST:
+                point = self.rooms[i].spot(here, NEXT_REACH, hw.MIN_HEIGHT, MAX_HEIGHT, hw.TARGET_CLEARANCE, hw.BODY)
+                if point is not None and math.hypot(*(point - here)[:2]) >= hw.NEXT_NEAREST:
                     return point
-        turn, far = self.rng.uniform(-math.pi, math.pi), self.rng.uniform(NEXT_NEAREST, NEXT_REACH)
+        turn, far = self.rng.uniform(-math.pi, math.pi), self.rng.uniform(hw.NEXT_NEAREST, NEXT_REACH)
         return np.array([here[0] + far * math.cos(turn), here[1] + far * math.sin(turn),
-                         self.rng.uniform(MIN_HEIGHT, self.headroom[i])])
+                         self.rng.uniform(hw.MIN_HEIGHT, self.headroom[i])])
 
     def _hidden(self, i: int, here, reach: float):
         """A point that cannot be seen from here, but can from a place that can."""
         room = self.rooms[i]
         for _ in range(30):
-            corner = room.spot(here, reach, MIN_HEIGHT, MAX_HEIGHT, TARGET_CLEARANCE)
+            corner = room.spot(here, reach, hw.MIN_HEIGHT, MAX_HEIGHT, hw.TARGET_CLEARANCE, hw.BODY)
             point = None if corner is None else room.spot(
-                corner, reach, MIN_HEIGHT, MAX_HEIGHT, TARGET_CLEARANCE)
+                corner, reach, hw.MIN_HEIGHT, MAX_HEIGHT, hw.TARGET_CLEARANCE, hw.BODY)
             if point is None:
                 continue
             way = point - here
@@ -459,19 +481,11 @@ class FlightEnv:
 
     def _set_target(self, i: int, point):
         self.target[i] = point
+        if self.floor_sense:
+            self.floor_sense.new_target(i)
         self.dist[i] = np.linalg.norm(point - self.pos[i])
         self.held[i] = 0.0
-        self.estimate.new_target(i)
         self.next[i] = self._pick_next(i)
-
-    def _turned_away(self, rot):
-        """(n,) angle between the drone's nose and where it should face, seen from above: the
-        target while that is still some way off, then the next spot."""
-        way = (self.target - self.pos)[:, :2]
-        there = np.linalg.norm(way, axis=1) < THERE
-        way[there] = (self.next - self.pos)[there, :2]
-        nose = rot[:, :2, 0]
-        return np.abs(np.arctan2(nose[:, 0] * way[:, 1] - nose[:, 1] * way[:, 0], (nose * way).sum(axis=1)))
 
     def _read(self, i: int):
         d = self.data[i]
@@ -482,55 +496,68 @@ class FlightEnv:
         self.vel[i] = d.qvel[:3]
         self.spin[i] = d.qvel[3:6]
 
-    def _sense(self, i: int):
-        """The downward laser, when its next reading is due. It sees the nearest thing
-        anywhere in its cone, and holds its last reading until the next one."""
-        if self.time[i] < self.range_due[i] - 1e-9:
-            return
-        rot = rotations(self.quat[i:i + 1])[0]
-        start, ways = self.pos[i] + rot @ self.ranger_pos, self.cone @ rot.T
-        if self.indoors[i]:
-            metres = self.rooms[i].rays(start, ways, hw.RANGER_MAX).min()
-        else:
-            metres = self._open_rays(i, start, ways, hw.RANGER_MAX)[0].min()
-        if metres < hw.RANGER_MAX:
-            metres += self.range_offset[i] + hw.laser_noise(metres) * self.rng.normal()
-        self.range[i] = min(max(metres / hw.RANGER_MAX, 0.0), 1.0)
-        self.range_due[i] = max(self.range_due[i] + hw.RANGER_SECONDS, self.time[i])
+    def turned(self, i: int):
+        """(3, 3) drone ``i``'s own axes in the world."""
+        return rotations(self.quat[i:i + 1])[0]
 
-    def _open_rays(self, i: int, start, ways, limit: float):
+    def open_rays(self, i: int, start, ways, limit: float):
         """Over open ground: how far each ray gets, at most ``limit``, and what it meets."""
         count = len(ways)
         what, far = np.zeros(count, np.int32), np.zeros(count)
-        mujoco.mj_multiRay(self.model, self.data[i], start, ways.ravel(), RANGER_SEES, True,
+        mujoco.mj_multiRay(self.model, self.data[i], start, ways.ravel(), RAYS_SEE, True,
                            -1, what, far, None, count, limit)
         far[far < 0] = limit
         return far, what
 
     def _look(self, drones):
-        """New pictures from the 3D sensors of ``drones`` that are due one."""
+        """New pictures from the scanner and the distance sensors of ``drones`` that are due one. Returns the drones whose
+        first sensor had one: once per round of them all."""
         drones = np.asarray(drones)
         row, side = np.nonzero(self.time[drones, None] >= self.depth_due[drones] - 1e-9)
         if not len(row):
-            return
+            return row
         who = drones[row]
         rot = rotations(self.quat[who])
         starts = self.pos[who] + np.einsum("kij,kj->ki", rot, self.depth_pos[side])
-        ways = np.einsum("kij,kzrj->kzri", rot, self.depth_rays[side])
-        lines = ways.reshape(len(who), -1, 3)
+        rays, scans = self.depth_rays[side], side < len(hw.SCANS)
+        if scans.any():                         # never the same way twice
+            rays[scans] = self.scan_ways[self.rng.integers(ROUNDS), side[scans]]
+        ways = np.einsum("kij,kzrj->kzri", rot, rays)
+        for part in (scans, ~scans):
+            if part.any():
+                limit = hw.SCAN_REACH if part is scans else hw.DEPTH_MAX
+                far, what = self._reach(who[part], starts[part], ways[part].reshape(part.sum(), -1, 3), limit)
+                far = far.reshape(-1, *ways.shape[1:3])
+                if part is scans:
+                    read = hw.scan_read(far, self.rng)
+                    seen = hw.scan_pictures(read)
+                    self._map(who[part], self.depth_pos[side[part]], rays[part].reshape(len(read), -1, 3), read.reshape(len(read), -1))
+                else:
+                    shine = np.take_along_axis(self.shine[who[part]], what % SURFACES, 1).reshape(far.shape)
+                    seen = hw.depth_pictures(far, shine, ways[part], self.light[who[part]], self.rng)
+                self.depth[who[part], side[part]] = seen
+        self.depth_due[who, side] = np.maximum(self.depth_due[who, side] + self.depth_seconds[side], self.time[who])
+        if self.floor_sense:
+            self.floor_sense.read(who, side)
+        return who[side == 0]
+
+    def _map(self, who, places, ways, read):
+        """The points of the scanner go into the drones' maps, where they believe those to be. All seen from the drone:
+        ``places`` (k, 3) of the scanner, ``ways`` (k, m, 3), ``read`` (k, m) how far each point is."""
+        there = np.isfinite(read)
+        points = places[:, None] + ways * np.where(there, read, 0.0)[..., None]
+        points = np.einsum("kij,kmj->kmi", self.felt()[who], points) + (self.pos + self.estimate.pos)[who][:, None]
+        self.maps.add(who, points, there)
+
+    def _reach(self, who, starts, lines, limit: float):
+        """How far each ray of these drones gets, at most ``limit``, and what it meets."""
         far, what = np.empty(lines.shape[:2]), np.empty(lines.shape[:2], np.int32)
         inside = np.flatnonzero(self.indoors[who])
         if len(inside):
-            far[inside], what[inside] = self.rooms.look(
-                who[inside], starts[inside], lines[inside], hw.DEPTH_MAX)
+            far[inside], what[inside] = self.rooms.look(who[inside], starts[inside], lines[inside], limit)
         for k in np.flatnonzero(~self.indoors[who]):
-            far[k], what[k] = self._open_rays(who[k], starts[k], lines[k], hw.DEPTH_MAX)
-        shine = np.take_along_axis(self.shine[who], what % SURFACES, 1)
-        self.depth[who, side] = hw.depth_pictures(
-            far.reshape(ways.shape[:3]), shine.reshape(ways.shape[:3]), ways,
-            self.light[who], self.rng)
-        self.depth_due[who, side] = np.maximum(self.depth_due[who, side] + hw.DEPTH_SECONDS,
-                                               self.time[who])
+            far[k], what[k] = self.open_rays(who[k], starts[k], lines[k], limit)
+        return far, what
 
     def _enter(self, i: int):
         """Show drone ``i``'s camera its new surroundings."""
@@ -544,9 +571,11 @@ class FlightEnv:
 
     def _light_up(self, i: int):
         """How bright it is around drone ``i`` in its new surroundings, and whether that takes its own lights."""
-        scene, seen = self.eyes.seen[i].scene, (0.21, 0.72, 0.07)
+        scene = self.eyes.seen[i].scene
         self.scenes[i], self.lumens[i] = scene, scene.lumens
         self.zone[i] = None
+        if self.floor_sense:
+            self.floor_sense.light_up(i)
         self._find_light(i)
         if self.endless:                        # everyone who watches sees the same
             self.changing[i] = None
@@ -556,13 +585,9 @@ class FlightEnv:
             changing = RoomLight(kind, scene, bool(self.env["time_of_day"]), self.rng)
             self.changing[i] = changing if changing.changes else None
             self.levels[i] = sensed(scene, changing.now)
-        # A window shines most straight ahead, a lamp the same all around: as in room_view.py.
-        self.shining[i] = [np.array(part) for part in zip(*(
-            (at, way, light @ seen * scene.lumens / (math.pi if way[3] > 0 else 4 * math.pi), back[0] if back else 0.0)
-            for at, way, light, *back in scene.lamps))]
-        self.lamps.start(i, self._lux()[i], self.env["lamp_failure"] / 100.0,    # what falls on things, and what they give back
+        self.lamps.start(i, self.lux()[i], self.env["lamp_failure"] / 100.0,    # what falls on things, and what they give back
                          0.5 * self.v["flight_time"][i], self.rng)
-        level = self.lamps.step(0.0, self.time, self.power.volts, self._lux(), self.rng)
+        level = self.lamps.step(0.0, self.time, self.power.volts, self.lux(), self.rng)
         self.power.lamp_amps[i] = hw.LAMP_AMPS * level[i].sum()
 
     def _find_light(self, i: int):
@@ -591,31 +616,9 @@ class FlightEnv:
         for i, scene in enumerate(self.scenes):
             self.levels[i] = sensed(scene, now)
 
-    def _lux(self):
+    def lux(self):
         """(n,) how much light falls on things around each drone, its own left out."""
         return 2.0 * (self.full_glow * self.levels[:, [0, 2]]).sum(axis=1)
-
-    def _lux_below(self, up):
-        """(n,) how much light there is on the ground under each drone, its own included."""
-        lux = self._lux() / 2.0
-        for i, shining in enumerate(self.shining):
-            if not shining or lux[i] >= hw.FLOW_LUX:        # bright enough already
-                continue
-            at, way, light, back = shining
-            mine = way[:, 3] < 0 if self.zone[i] else way[:, 3] >= 0       # only what shines where it is
-            if not mine.any():
-                continue
-            at, way, light, back = at[mine], way[mine], light[mine], back[mine]
-            to = at - (*self.pos[i, :2], 0.0)
-            front = (way[:, 3] >= 0) | (-(to * way[:, :3]).sum(axis=1) >= -0.03 - back)     # a lamp does not shine through its wall
-            far = np.maximum((to ** 2).sum(axis=1), 0.02)
-            to = to / np.sqrt(far)[:, None]
-            ahead = np.where(way[:, 3] > 0.5, np.maximum(-(to * way[:, :3]).sum(axis=1), 0.0), 1.0)
-            here = np.where(way[:, 3] > 0.5, self.levels[i, 0], self.levels[i, 2])
-            lux[i] += (light * here * front * ahead * np.maximum(to[:, 2], 0.0) / far).sum()
-        up = np.maximum(up, 0.1)
-        far = np.maximum(self.pos[:, 2], 0.03) / up
-        return lux + self.lamps.level[:, 1] * hw.LAMP_CANDELA[1] * up / far ** 2
 
     def close(self):
         if self.eyes is not None:
@@ -626,17 +629,35 @@ class FlightEnv:
         return self.eyes.look(who, self.pos[who], rotations(self.quat[who]), self.spin[who], most,
                               self.lamps.level[who], self.levels[who])
 
+    def _in_view(self, spots):
+        """(n, 2) where these are in each camera's picture, see hardware.eye_spot."""
+        way = np.einsum("nji,nj->ni", rotations(self.quat), spots - self.pos) - self.eye_pos
+        return hw.eye_spot(way @ self.eye_axes)
+
+    def dots(self):
+        """(n, 3) where the red dots are: exactly on the next spots. But in the stage for a real drone, in every
+        flight of it, they are off by as much as the drone is wrong about where and how it is."""
+        if not STAGES[self.chosen].draws_itself:
+            return self.next.copy()
+        way = np.einsum("nji,nj->ni", self.felt(), self.next - self.pos - self.estimate.pos)
+        return self.pos + np.einsum("nij,nj->ni", rotations(self.quat), way)
+
+    def _marked(self, who, pictures):
+        """With the lines and the dot."""
+        far = self.eyes.far(self.maps, who, (self.pos + self.estimate.pos)[who], self.felt()[who]) if self.maps else None
+        return hw.eye_marked(pictures, self._in_view(self.dots())[who], self.lines, far)
+
     def _first_pictures(self, drones):
         """The camera has been on for a while when a flight starts: its exposure is right."""
         who = np.asarray(drones)
         light, lumens = self._photograph(who, np.full(len(who), 1000.0)), self.lumens[who]
-        gain = 1.0 / np.maximum(light.mean(axis=(1, 2)), 1e-6)
+        gain = 1.0 / np.maximum(light.mean(axis=(1, 2)) @ hw.EYE_GREYS, 1e-6)
         for _ in range(12):
             gain = hw.eye_gain(light, gain, lumens, 0.7)
         self.gain[who] = gain
         self.fresh = self.fresh.copy()
         self.fresh[who] = True
-        self.pictures[who] = hw.eye_pictures(light, gain, lumens, self.stripes[who], self.rng)
+        self.pictures[who] = self._marked(who, hw.eye_pictures(light, gain, lumens, self.stripes[who], self.rng))
         self.taken[who] = np.inf
         self.photo_due[who] = hw.EYE_SECONDS * self.rng.uniform(size=len(who))
 
@@ -650,7 +671,7 @@ class FlightEnv:
         if len(who):
             gain, lumens = self.gain[who], self.lumens[who]
             light = self._photograph(who, 4.0 / gain)
-            self.coming[who] = hw.eye_pictures(light, gain, lumens, self.stripes[who], self.rng)
+            self.coming[who] = self._marked(who, hw.eye_pictures(light, gain, lumens, self.stripes[who], self.rng))
             self.gain[who] = hw.eye_gain(light, gain, lumens)
             self.taken[who] = self.photo_due[who] + hw.EYE_DELAY
             self.photo_due[who] = np.maximum(self.photo_due[who] + hw.EYE_SECONDS, self.time[who])
@@ -671,22 +692,24 @@ class FlightEnv:
             rotors = self.pos[i] + self.rotor_pos @ rot[i].T
             for k in range(4):
                 below = mujoco.mj_ray(self.model, self.data[i], rotors[k], DOWN,
-                                      RANGER_SEES, True, -1, None)
+                                      RAYS_SEE, True, -1, None)
                 if 0 <= below < hw.GROUND_REACH:
                     height = max(below, hw.GROUND_NEAREST)
                     lift[i, k] += hw.GROUND_GAIN * (hw.PROP_RADIUS / (4 * height)) ** 2
         return lift
 
     # ---- observing ------------------------------------------------------ #
+    def felt(self):
+        """How the drones think they are turned: off by a small rotation (about their own axes)."""
+        x, y, z = self.estimate.tilt.T
+        o = np.zeros(self.n)
+        return rotations(self.quat) @ (np.eye(3) + np.stack(
+            [o, -z, y, z, o, -x, -y, x, o], axis=1).reshape(-1, 3, 3))
+
     def observe(self):
         """What the drones think is going on."""
         error, rng = self.estimate, self.rng
-        true = rotations(self.quat)
-        # The attitude is off by a small rotation (about the drone's own axes).
-        x, y, z = error.tilt.T
-        o = np.zeros(self.n)
-        rot = true @ (np.eye(3) + np.stack(
-            [o, -z, y, z, o, -x, -y, x, o], axis=1).reshape(-1, 3, 3))
+        rot = self.felt()
         pos = self.pos + error.pos
         vel = self.vel + error.vel(self.vel)
         spin = np.clip(self.spin + hw.SPIN_JITTER * rng.normal(size=self.spin.shape),
@@ -708,10 +731,10 @@ class FlightEnv:
             np.minimum(pos[:, 2:3] / 2.0, 1.0),
             self.prev_action,
             self.power.guess / hw.MAX_RPM,
-            (self.power.volts[:, None] - 3.7) / 0.5,
+            (self.power.volts[:, None] / hw.CELLS - 3.7) / 0.5,
             way_to(self.next),
-            1.0 - self.range[:, None],
-            self.lamps.on[:, None],         # switched on, which does not say that they work
+            *([1.0 - self.floor_sense.range[:, None]] if self.floor_sense else []),
+            self.lamps.lit.any(axis=1)[:, None],         # switched on, which does not say that they work
             self.depth.reshape(self.n, -1),
         ], axis=1).astype(np.float32)
 
@@ -752,10 +775,10 @@ class FlightEnv:
             if changing is not None:
                 changing.step(dt)
                 self.levels[i] = sensed(self.scenes[i], changing.now)
-        self.power.lamp_amps = hw.LAMP_AMPS * self.lamps.step(dt, self.time, self.power.volts, self._lux(), self.rng).sum(axis=1)
+        self.power.lamp_amps = hw.LAMP_AMPS * self.lamps.step(dt, self.time, self.power.volts, self.lux(), self.rng).sum(axis=1)
         thrust, twist = self.power.step(self.thrusts(action), self.substeps)
         thrust = lift * thrust
-        self.estimate.step(dt, self.pos[:, 2], self.vel, self._lux_below(rot[:, 2, 2]), self.rng)
+        self.estimate.step(dt, self.pos[:, 2], self.vel, self.floor_sense and self.floor_sense.lux(rot[:, 2, 2]), self.rng)
         self.time += dt
 
         touched = np.zeros(n, dtype=bool)
@@ -774,10 +797,13 @@ class FlightEnv:
                 if self.indoors[i] and not touched[i]:
                     touched[i] = self.rooms.touches(i, d.qpos)
             self._read(i)
-            self._sense(i)
+            if self.floor_sense:
+                self.floor_sense.sense(i)
             self._find_light(i)
         self.touched = touched                  # hit something too hard, for the preview's sound
-        self._look(range(n))
+        read = self._look(range(n))
+        if self.floor_sense:
+            self.floor_sense.compare(dt, read)
         self._watch()
         self.steps += 1
 
@@ -785,15 +811,13 @@ class FlightEnv:
         self.dist = np.linalg.norm(self.target - self.pos, axis=1)
         self.dist_sum += self.dist
         rot = rotations(self.quat)
-        up, away = rot[:, 2, 2], self._turned_away(rot)
+        up = rot[:, 2, 2]
         w = self.v
         inside = self.dist <= w["reach_radius"]
         lands = np.array([STAGES[k].lands for k in self.stage])
         # Landed: standing still on the floor with every motor off.
         inside &= ~lands | (self.grounded & (self.power.rpm.max(axis=1) < OFF_RPM)
                             & (np.linalg.norm(self.vel, axis=1) < STILL))
-        # Hovering only counts while it faces the next spot, in the first stage.
-        inside &= (away <= FACING) | np.array([STAGES[k].goal != "above" for k in self.stage])
         self.held = np.where(inside, self.held + dt, 0.0)
         crashed = touched | (up < 0.0) | (self.dist > w["target_distance"] + LOST_MARGIN)
         reached = ~crashed & inside & (self.held >= w["hold_time"] - 1e-9)
@@ -804,16 +828,20 @@ class FlightEnv:
         truncated = ~terminated & late
         spin = np.minimum(np.linalg.norm(self.spin, axis=1), MAX_SPIN)
         jerk = np.abs(action - self.prev_action).mean(axis=1) / 2.0
+        seen = self._in_view(self.next)         # where it really is, wherever its dot is
+        between = (np.abs(seen[:, 0]) <= self.lines) & (np.abs(seen[:, 1]) <= 1.0)     # and in the picture
         reward = (w["progress"] * (old_dist - self.dist)
                   + w["near"] * dt * np.exp(-(self.dist / NEAR_SCALE) ** 2)
-                  + w["face"] * dt * (1.0 - away / math.pi) * ~self.grounded
+                  + w["center"] * dt * between * ~self.grounded
                   + w["reached"] * reached
                   - w["crash"] * crashed
                   - w["floor"] * dt * self.grounded
+                  - w["off_center"] * dt * ~between     # on the floor too, or staying there would avoid it
                   - w["tilt"] * dt * (1.0 - up)
                   - w["spin"] * dt * spin
                   - w["jerk"] * jerk)
         self.score += reward
+        self.caught += dt * (between & ~self.grounded)
         self.targets += reached
         self.prev_action = action
 
@@ -832,6 +860,7 @@ class FlightEnv:
                 "targets": int(self.targets[i]), "crashed": bool(crashed[i]),
                 "stage": int(self.stage[i]),
                 "seconds": float(self.time[i]), "score": float(self.score[i]),
+                "between": float(self.caught[i] / max(self.time[i], self.dt)),
                 "distance": float(self.dist_sum[i] / self.steps[i])})
             self._start(i)
         if finished:

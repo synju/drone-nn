@@ -15,11 +15,14 @@ namespace drone {
 /** What the propellers do to the air: a stream down that gets wider and slower, and along the ground outwards. */
 class Wind {
 public:
+  /** The flight has to stay. */
   Wind(const Flight& flight, const engine::Solid& solid, float moment);
   bool any() const { return first > 0; }
+  float reach() const { return kind.stream[4]; }
   Vec3 at(Vec3 place, bool flat) const;           // flat: it gets under the edge of paper
 
 private:
+  const Kind& kind;
   Vec3 from, down;
   float first = 0, ground = 0, moment_ = 0;
 };

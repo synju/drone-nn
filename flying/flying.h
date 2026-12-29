@@ -10,7 +10,8 @@ extern "C" {
 
 typedef struct flying flying;
 
-ENGINE_VIEW flying* flying_start(engine_told told);
+/* drone: which one, told() in ../drone_nn/drones/__init__.py. */
+ENGINE_VIEW flying* flying_start(engine_told told, const char* drone);
 ENGINE_VIEW void flying_end(flying* it);
 /* For all functions of engine_view.h but its start and end. */
 ENGINE_VIEW engine_view* flying_view(flying* it);
@@ -19,6 +20,8 @@ ENGINE_VIEW engine_view* flying_view(flying* it);
 ENGINE_VIEW void flying_play(flying* it, int on);
 /* Seen through its own camera, or from behind. */
 ENGINE_VIEW void flying_inside(flying* it, int on);
+/* Show the 3D points its scanner finds, in the room and over what its camera sees. It finds them either way. */
+ENGINE_VIEW void flying_points(flying* it, int on);
 /* The controls most drones have, or the simple ones. */
 ENGINE_VIEW void flying_standard(flying* it, int on);
 /* The right stick up lifts the camera, so it looks down. */

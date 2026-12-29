@@ -2,7 +2,7 @@
 
 The rooms come from ~/Projects/engine/maker, like those of the Shuffler and the preview
 (plan.py and maker.py in ~/Projects/asset-library hand them on). MuJoCo flies the drone;
-what it feels of the room (lasers, touching, air pushed back by surfaces) is worked out on
+what it feels of the room (distances, touching, air pushed back by surfaces) is worked out on
 the room's own triangles.
 """
 

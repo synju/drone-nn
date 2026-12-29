@@ -21,6 +21,7 @@ from PIL import Image
 
 from . import dress, heads
 from . import hardware as hw
+from .mapped import rainbow
 from . import rooms                                     # noqa: F401  finds the library
 from .room_light import sensed
 
@@ -40,7 +41,8 @@ SHADOW = 4096
 SAMPLES = 4
 NEAR, FAR = 0.01, 60.0
 WIDE = 1.24                         # drawn this much wider than a drone's lens sees: its bent corners
-SENSED = 320                        # pixels of its camera, each way
+MAP_BLUE = 6.0                      # m from a drone, where the points of its map are blue; the same in the engine's cloud.h
+SENSED = 320                        # pixels of its camera, from top to bottom
 GREY = 0.16                         # how bright the middle of a picture comes out
 FULL_SIGHT, DARKER = 30.0, 0.45     # lux from which that is so; in less light, how much darker it is per halving (0 to 1), by eye
 SHINE = 0.5                         # how much light a room's surfaces give back, on average
@@ -234,33 +236,65 @@ in vec2 uv;
 uniform sampler2D film;
 uniform vec3 spin;                      // of the camera about its right, up and back, rad/s
 uniform vec4 lens;                      // half the view, bend, seconds to read all rows, seconds of light
+uniform vec3 soft;                      // how soft the lens is, in pixels: from, over; how much its columns differ
 uniform vec4 noise;                     // electrons in a full pixel, squared ones before and after amplifying, rounding
 uniform float wide, gain, more;         // exposure, and how much of it is amplifying
 uniform int turn;                       // which picture this is, for its own grain
+uniform float shape;                    // how much wider the picture is than high
+uniform bool colour;                    // behind every four pixels one sees red, two green and one blue
 out vec4 result;
 float dice(vec2 p, int n) {
     uvec3 q = uvec3(uint(p.x), uint(p.y), uint(n)) * 1664525u + 1013904223u;
     q.x += q.y * q.z; q.y += q.z * q.x; q.z += q.x * q.y; q ^= q >> 16u; q.x += q.y * q.z; q.y += q.z * q.x;
     return float(q.y >> 8u) / 16777216.0;
 }
+float grain(vec2 p) { return dice(p, turn) + dice(p + 400.0, turn) - 1.0; }
 void main() {
-    float sum = 0.0;
-    vec2 pixel = floor(gl_FragCoord.xy);
+    vec3 sum = vec3(0.0);
+    vec2 pixel = floor(gl_FragCoord.xy), much = vec2(shape, 1.0);
     for (int k = 0; k < 9; k++) {
         vec2 part = vec2(mod(float(k) * 4.0 + 0.5, 9.0), float(k) + 0.5) / 9.0;
-        vec2 p = (pixel - 0.35 + part * 1.7) / 160.0 - 1.0;         // a small lens is a little soft
+        vec2 p = (pixel - soft.x + part * soft.y) / 160.0 - much;
         p *= 1.0 + lens.y * dot(p, p);
         vec3 d = vec3(p * lens.x, -1.0);
         float late = -uv.y * lens.z + (float(k) / 8.0 - 1.0) * lens.w;
         d += late * cross(spin, d);
-        sum += min(dot(textureLod(film, d.xy / -d.z / (lens.x * wide) * 0.5 + 0.5, 0.0).rgb, vec3(0.299, 0.587, 0.114)) * gain, 4.0);
+        vec3 light = textureLod(film, d.xy / -d.z / (lens.x * wide * much) * 0.5 + 0.5, 0.0).rgb;
+        sum += min((colour ? light : vec3(dot(light, vec3(0.299, 0.587, 0.114)))) * gain, 4.0);
     }
-    vec2 o = (uv * 2.0 - 1.0) * lens.x;
-    float v = min(sum / 9.0 * pow(1.0 + dot(o, o), -0.9), 1.0);
+    vec2 o = (uv * 2.0 - 1.0) * much * lens.x;
+    vec3 v = min(sum / 9.0 * pow(1.0 + dot(o, o), -0.9), 1.0);
     float before = min(exp2(floor(log2(more))), 8.0), share = more / noise.x, dark = noise.y + noise.z / (before * before);
-    float grain = dice(pixel, turn) + dice(pixel + 400.0, turn) - 1.0, line = dice(vec2(pixel.x, 900.0), 1) - 0.5;
-    v += grain * 2.449 * sqrt(v * share + dark * share * share + noise.w) + line * 0.0016 * more;
-    result = vec4(vec3(pow(clamp(v, 0.0, 1.0), 1.0 / 2.2)), 1.0);
+    vec3 grains = vec3(grain(pixel)), part = vec3(1.0);
+    if (colour) { grains.y = grain(pixel + vec2(800.0, 0.0)); grains.z = grain(pixel + vec2(0.0, 800.0)); part = vec3(0.25, 0.5, 0.25); }
+    float line = dice(vec2(pixel.x, 1900.0), 1) - 0.5;
+    v += grains * 2.449 * sqrt((v * share + dark * share * share + noise.w) / part) + line * soft.z * more;
+    result = vec4(pow(clamp(v, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+}"""
+
+# The points of a drone's 3D map, in the room. A little in front of where they are, as they are not exact.
+DOT = """#version 430
+layout(location = 0) in vec3 place;
+layout(location = 1) in vec3 colour;
+uniform mat4 camera;
+uniform vec3 eye;
+uniform float large;                    // pixels across for one that is a metre away
+out vec3 tint;
+void main() {
+    vec3 to = eye - place;
+    float far = max(length(to), 1e-3);
+    gl_Position = camera * vec4(place + to / far * min(0.04 + 0.004 * far, 0.5 * far), 1.0);
+    gl_PointSize = clamp(large / far, 3.0, 24.0);
+    tint = colour;
+}"""
+DOTTED = """#version 430
+in vec3 tint;
+uniform float bright;
+out vec4 result;
+void main() {
+    vec2 at = gl_PointCoord * 2.0 - 1.0;
+    if (dot(at, at) > 1.0) discard;
+    result = vec4(tint * bright, 1.0);
 }"""
 
 
@@ -404,6 +438,7 @@ class RoomView:
         self.context.make_current()
         self.paint, self.shade, self.develop = _program(VERTEX, FRAGMENT), _program(VERTEX, BLANK), _program(OVER, DEVELOP)
         self.sensor, self.sensed = _program(OVER, SENSE), 0         # a drone's camera, and how many pictures it took
+        self.dotted, self.dots = _program(DOT, DOTTED), None        # see scatter
         self.places = {}                            # where the settings of the programs are
         self.blank = gl.glGenVertexArrays(1)
         self.films = {}
@@ -442,6 +477,37 @@ class RoomView:
                 gl.glDeleteBuffers(3, [batch.corners, batch.rows, batch.orders])
                 gl.glDeleteVertexArrays(1, [batch.vao])
         self.head = SimpleNamespace(name=name, batches={}, many=None, pictures=self._head_pictures(name)) if name else None
+
+    def scatter(self, points, place):
+        """Points (n, 3) to show in the room in draw(), None for none, coloured by how far they are from ``place``."""
+        if points is None or not len(points):
+            self.dots = None
+            return
+        self.context.make_current()
+        if not hasattr(self, "dots_kept"):
+            self.dots_kept = gl.glGenVertexArrays(1), gl.glGenBuffers(1)
+            gl.glBindVertexArray(self.dots_kept[0])
+            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self.dots_kept[1])
+            for k in range(2):
+                gl.glEnableVertexAttribArray(k)
+                gl.glVertexAttribPointer(k, 3, gl.GL_FLOAT, False, 24, ctypes.c_void_p(12 * k))
+        colour = rainbow(np.linalg.norm(points - place, axis=1) / MAP_BLUE)[:, ::-1] / 255.0
+        rows = np.hstack((points, colour ** 2.2)).astype(np.float32)
+        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self.dots_kept[1])
+        gl.glBufferData(gl.GL_ARRAY_BUFFER, rows.nbytes, rows, gl.GL_STREAM_DRAW)
+        self.dots = len(rows)
+
+    def _draw_dots(self, eye, camera, high):
+        p = self.dotted
+        gl.glUseProgram(p)
+        gl.glEnable(gl.GL_PROGRAM_POINT_SIZE)
+        gl.glEnable(0x8861)                         # point sprites: without it each has no inside in this kind of context
+        self._set(p, "camera", gl.glUniformMatrix4fv, 1, True, camera.astype(np.float32))
+        self._set(p, "eye", gl.glUniform3f, *eye)
+        self._set(p, "large", gl.glUniform1f, 0.012 * high)
+        self._set(p, "bright", gl.glUniform1f, max(self.average or 1.0, 1e-8) / (GREY * self.evening * max(self._sight(), 0.05)))
+        gl.glBindVertexArray(self.dots_kept[0])
+        gl.glDrawArrays(gl.GL_POINTS, 0, self.dots)
 
     colours = {}
 
@@ -584,7 +650,7 @@ class RoomView:
         mujoco.mj_kinematics(m, data)
         self.propellers = []                    # which parts are, m1 to m4
         self.leds = []                          # which part each light is, ahead and down
-        self.kinds = []                         # of every part: what it belongs to, see dress.py
+        self.kinds = []                         # of every part: what it belongs to, of hw.PARTS
         self.motors = np.array([m.site(f"m{k}").pos for k in range(1, 5)]) * (1, 1, 0)
         ready = {}
         for n, part in enumerate(self.parts.parts[:2]):         # the 1 m box and rod
@@ -617,12 +683,12 @@ class RoomView:
             bright = float(m.mat_emission[material]) if material >= 0 else 0.0
             place = np.column_stack((data.geom_xmat[g].reshape(3, 3) * stretch, data.geom_xpos[g]))
             pieces, name = [shape], m.mat(int(material)).name if material >= 0 else ""
-            kinds = [dress.part_of(name, data.geom_xpos[g])]
-            if name == "body_frame_plastic":        # one shape too: its arms apart from its middle
+            kinds = [hw.part_of(name, data.geom_xpos[g])]
+            if name == hw.FRAME:          # one shape too: its arms apart from its middle
                 middle = np.abs(shape[:, :3].reshape(-1, 3, 3).mean(1) @ place[:, :3].T + place[:, 3])[:, :2].min(1)
-                pieces = [shape.reshape(-1, 3, shape.shape[1])[side].reshape(-1, shape.shape[1]) for side in (middle <= dress.ARM, middle > dress.ARM)]
+                pieces = [shape.reshape(-1, 3, shape.shape[1])[side].reshape(-1, shape.shape[1]) for side in (middle <= hw.ARM, middle > hw.ARM)]
                 kinds = ["base", "arms"]
-            elif name == "propeller_plastic":      # all four are one shape: apart, to turn
+            elif name == hw.BLADES:      # all four are one shape: apart, to turn
                 middle = (shape[:, :3].reshape(-1, 3, 3).mean(1) @ place[:, :3].T + place[:, 3])[:, :2]
                 motor = np.linalg.norm(middle[:, None] - self.motors[None, :, :2], axis=2).argmin(1)
                 pieces = [shape.reshape(-1, 3, shape.shape[1])[motor == k].reshape(-1, shape.shape[1]) for k in range(4)]
@@ -649,7 +715,7 @@ class RoomView:
                                     for part in (places, rows, ranges))
         first = sum(len(c) for c in corners)
         for k in range(1, 5):
-            at, wide = self.model.site(f"m{k}").pos + (0, 0, 0.013), 2 * hw.PROP_RADIUS
+            at, wide = self.model.site(f"m{k}").pos + (0, 0, hw.ROTOR_HEIGHT), 2 * hw.PROP_RADIUS
             places.append(np.column_stack((np.diag((wide, wide, 0.001)), at)))
             rows.append(_row(np.zeros(12), *blur, 0.4))
             ranges.append((first, len(self.rod)))
@@ -871,39 +937,45 @@ class RoomView:
         return picture
 
     def sense(self, room, drones, eye, axes, spin, seconds, colours=None, targets=None, lines=True, later=None):
-        """A (SENSED, SENSED, 4) picture as a drone's own camera takes it. As draw(), whose targets it is given
+        """A (SENSED, as much wider as it is, 4) picture as a drone's own camera takes it. As draw(), whose targets it is given
         only so that both can take turns without making the drones anew: it does not show them. spin: how
         fast the camera turns about its right, up and back, rad/s; seconds since its last picture."""
         self._set_up(room, drones, eye, colours, targets, lines, later, None)
+        shape = hw.EYE_SHAPE
+        across = round(SENSED * shape)
         side, lumens, shown_ = 2 * SENSED, self.scene.lumens, self.outer
         self.outer = getattr(self.scene, "outer", 1.0)        # it sees what there is
         self.levels = sensed(self.scene, self.now or (1.0, float(self.scene.lit), 0.0))
         self.small, first = 1.0, self.gain is None
-        _, _, last, film, *_ = self._paint(eye, self._camera(eye, axes, hw.EYE_HALF * WIDE, 1.0),
-                                           1000.0 if first else 4.0 / self.gain, side, side, bare=True)
+        _, _, last, film, *_ = self._paint(eye, self._camera(eye, axes, hw.EYE_HALF * WIDE, shape),
+                                           1000.0 if first else 4.0 / self.gain, 2 * across, side, bare=True)
         self.outer = shown_
         gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, gl.GL_LINEAR)
-        small = np.empty((1, hw.EYE_SIDE, hw.EYE_SIDE, 4), np.float32)          # that much smaller a copy
+        small = np.empty((1, hw.EYE_SIDE, hw.EYE_WIDE, 4), np.float32)          # that much smaller a copy
         gl.glGetTexImage(gl.GL_TEXTURE_2D, int(math.log2(side // hw.EYE_SIDE)), gl.GL_RGBA, gl.GL_FLOAT, small)
-        light = small[..., :3] @ np.array((0.299, 0.587, 0.114), np.float32)
-        gain = np.array([1.0 / max(float(light.mean()), 1e-6) if first else self.gain])
+        light = small[..., :3]
+        gain = np.array([1.0 / max(float((light @ hw.EYE_GREYS).mean()), 1e-6) if first else self.gain])
         for _ in range(12 if first else 1):                                     # it has been on for a while
             gain = hw.eye_gain(light, gain, np.array([lumens]), 0.7 if first else 1.0 - math.exp(-4.0 * seconds))
         self.gain, self.sensed = float(gain[0]), self.sensed + 1
 
         p = self.sensor
         gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, last)
-        gl.glViewport(0, 0, SENSED, SENSED)
+        gl.glViewport(0, 0, across, SENSED)
         gl.glUseProgram(p)
         self._set(p, "film", gl.glUniform1i, 0)
         self._set(p, "spin", gl.glUniform3f, *spin)
         self._set(p, "lens", gl.glUniform4f, hw.EYE_HALF, hw.EYE_BEND, hw.EYE_READ, hw.eye_time(self.gain, lumens))
-        self._set(p, "noise", gl.glUniform4f, hw.EYE_FULL, hw.EYE_BEFORE, hw.EYE_AFTER, 1 / (12 * 255 ** 2))
+        shared = (hw.EYE_PIXELS / SENSED) ** 2     # pixels averaged into one of these
+        self._set(p, "noise", gl.glUniform4f, shared * hw.EYE_FULL, shared * hw.EYE_BEFORE, shared * hw.EYE_AFTER, 1 / (shared * 12 * 255 ** 2))
+        self._set(p, "soft", gl.glUniform3f, *hw.SOFT, hw.STRIPES)
         self._set(p, "wide", gl.glUniform1f, WIDE)
         self._set(p, "gain", gl.glUniform1f, self.gain)
         self._set(p, "more", gl.glUniform1f, max(self.gain / (hw.EYE_FILL * lumens), 1.0))
         self._set(p, "turn", gl.glUniform1i, self.sensed)
-        return self._finish(SENSED, SENSED)
+        self._set(p, "shape", gl.glUniform1f, shape)
+        self._set(p, "colour", gl.glUniform1i, hw.EYE_COLOUR)
+        return self._finish(across, SENSED)
 
     evening = 1.0                                   # how bright pictures look beside usual ones
     outer = 1.0                                     # how many times stronger the light outside is drawn than it was worked out
@@ -1039,6 +1111,8 @@ class RoomView:
             self.head.batch.draw()
         self._light(*light)
         self._draw_all(self.room, self.drone, *([] if bare or self.crowd.marks is None else [self.marks]))
+        if self.dots and not bare:
+            self._draw_dots(eye, camera, height)
         if self.head:                               # and their glass
             self._light_heads(*light)
             gl.glEnable(gl.GL_BLEND)

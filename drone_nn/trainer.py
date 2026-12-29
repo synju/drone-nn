@@ -56,7 +56,7 @@ class Trainer:
         self.updates = self.flights = 0
         self.recent = deque(maxlen=config.BEST_WINDOW)      # finished flights
         self.pace = deque()                                 # (time, flights) last minute
-        self.best = None                                    # {"targets", "crashes"}
+        self.best = None                                    # {"targets", "crashes", "between", "worth"}
         self.best_is_other_task = False
         self._live_mtime = None
         self._resume()
@@ -67,11 +67,17 @@ class Trainer:
     def _task(self) -> str:
         """The task the drones fly now, to tell whether two bests compare."""
         env = {**self.settings["env"], "control_hz": self.control_hz}
-        return json.dumps(["next spot", *(env[k] for k in config.TASK_KEYS),
+        return json.dumps(["next spot between the lines", self._centers() and env["center_lines"],
+                           *(env[k] for k in config.TASK_KEYS),
                            self.settings["stages"][env["stage"]]["env"]])
 
+    def _centers(self) -> bool:
+        """Whether this stage is about keeping the next spot between the lines at all."""
+        values = self.settings["stages"][self.settings["env"]["stage"]]["rewards"]
+        return values["center"] > 0 or values["off_center"] > 0
+
     def _resume(self):
-        latest = checkpoint.load(config.LATEST_PATH)
+        latest = checkpoint.load(config.latest_path())
         if latest:
             if fitted(latest) is not latest:        # from an older version: keep it as it was
                 backup("-before-new-inputs")
@@ -88,7 +94,7 @@ class Trainer:
 
     def _load_best(self):
         """The best to beat, when it was flown under the current task."""
-        best = checkpoint.load(config.BEST_PATH)
+        best = checkpoint.load(config.best_path())
         self.best = best["best"] if best and best["task"] == self._task() else None
         self.best_is_other_task = best is not None and self.best is None
 
@@ -100,24 +106,26 @@ class Trainer:
     def save_latest(self):
         if not all(p.isfinite().all() for p in self.pilot.parameters()):
             raise RuntimeError("the network broke down (not a number); latest.pt kept")
-        checkpoint.save(config.LATEST_PATH, {**self._checkpoint(),
+        checkpoint.save(config.latest_path(), {**self._checkpoint(),
                                              "optimizer": self.optimizer.state_dict()})
 
     def _maybe_save_best(self):
-        """Best = most targets per flight over a full window, then fewest crashes."""
+        """Best = most targets per flight over a full window, then fewest crashes. Targets count for
+        up to double: that is with the next spot between the lines for the whole flight."""
         if len(self.recent) < config.BEST_WINDOW:
             return
         now = self._averages()
         if now["targets"] <= 0:
             return
-        if self.best and (now["targets"], -now["crashes"]) <= (
-                self.best["targets"], -self.best["crashes"]):
+        worth = now["targets"] * (1.0 + (now["between"] if self._centers() else 0.0))
+        if self.best and (worth, -now["crashes"]) <= (self.best["worth"], -self.best["crashes"]):
             return
         if self.best_is_other_task:         # keep the best of the previous task
             backup("-old-best", files=("best.pt",))
             self.best_is_other_task = False
-        self.best = {"targets": now["targets"], "crashes": now["crashes"]}
-        checkpoint.save(config.BEST_PATH, {**self._checkpoint(), "best": self.best})
+        self.best = {"targets": now["targets"], "crashes": now["crashes"],
+                     "between": now["between"], "worth": worth}
+        checkpoint.save(config.best_path(), {**self._checkpoint(), "best": self.best})
 
     # ---- live settings --------------------------------------------------- #
     def _apply_live(self):
@@ -234,7 +242,7 @@ class Trainer:
             return float(np.mean([f[key] for f in self.recent]))
         return {"targets": mean("targets"), "crashes": mean("crashed"),
                 "distance": mean("distance"), "seconds": mean("seconds"),
-                "score": mean("score")}
+                "score": mean("score"), "between": mean("between")}
 
     def _status(self) -> str:
         chosen = KEYS.index(self.settings["env"]["stage"])

@@ -9,57 +9,38 @@ using engine::into, engine::outOf, engine::length, engine::dot, engine::cross;
 
 namespace {
 
-constexpr float PI = 3.14159265f, TWIST = 0.00516f;
-constexpr Vec3 INERTIA{1.78e-5f, 2.04e-5f, 3.29e-5f};
-constexpr float LINEAR = -7.167227176573658e-7f, SQUARE = 2.9401303690194613e-10f, SPEED_UP = 11.374753209400291f, SLOW_DOWN = 0.00037867688499079635f;
-constexpr float THRUST_MOST = 0.18f, THRUST_IDLE = 0.0193f, WHEEL = 38.93e-9f * 2 * PI / 60;
-constexpr Vec3 AIR{0.0152f, 0.0152f, 0.022f};
-
-// Battery: a full one hovers about three and a half minutes. Current for a total thrust in grams, then volts for what is left.
-constexpr std::array<float, 17> GRAMS{0, 1.6f, 4.8f, 7.9f, 10.9f, 13.9f, 17.3f, 21, 24.4f, 28.6f, 32.8f, 37.3f, 41.7f, 46, 51.9f, 57.9f, 75}, AMPS{0.24f, 0.37f, 0.56f, 0.75f, 0.94f, 1.15f, 1.37f, 1.59f, 1.83f, 2.11f, 2.39f, 2.71f, 3.06f, 3.46f, 3.88f, 4.44f, 6.04f};
-constexpr std::array<float, 11> TENTHS{0, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1}, REST_VOLTS{3, 3.78f, 3.83f, 3.87f, 3.89f, 3.92f, 3.96f, 4, 4.04f, 4.1f, 4.2f};
-constexpr float KIT_AMPS = 7.0f / 6, SAG_OHMS = (4.01f - 3.3f) / (4.44f - 0.24f), BATTERY_AH = 0.25f, SENSOR_AMPS = 6 * 0.313f / 3.3f;      // the six 3D sensors
-constexpr float LAMP_AMPS = 0.35f, LAMP_OUT = 2.75f, LAMP_FULL = 3.05f;             // each of its two lights; volts
-
 constexpr float CLIMB = 1.2f, SINK = 0.9f;        // full stick, m/s
-// Extra acceleration: it leans up to 46 degrees, which takes 86% of all its thrust and leaves the rest for steering, and
-// may go half as fast again as the sliders say.
+// Extra acceleration: it leans up to 46 degrees and may go half as fast again as the sliders say.
 const float BOOST_LEAN = std::tan(0.8f);
 constexpr float BOOST_TOP = 1.5f;
 constexpr float TOO_HARD = 2.4f;                  // m/s into something: the motors cut out
 
-template <std::size_t N> float between(float x, const std::array<float, N>& xs, const std::array<float, N>& ys) {
+/** What belongs to x, from a table; ys for xs from 0 to 1 if there are none. */
+float between(float x, std::span<const float> xs, std::span<const float> ys) {
+  const auto at = [&](std::size_t k) { return xs.empty() ? static_cast<float>(k) / static_cast<float>(ys.size() - 1) : xs[k]; };
   std::size_t k = 1;
-  while (k < N - 1 && x > xs[k]) k++;
-  return ys[k - 1] + (ys[k] - ys[k - 1]) * std::clamp((x - xs[k - 1]) / (xs[k] - xs[k - 1]), 0.0f, 1.0f);
+  while (k < ys.size() - 1 && x > at(k)) k++;
+  return ys[k - 1] + (ys[k] - ys[k - 1]) * std::clamp((x - at(k - 1)) / (at(k) - at(k - 1)), 0.0f, 1.0f);
 }
-float rpmFor(float n) { return n > 0 ? (-LINEAR + std::sqrt(LINEAR * LINEAR + 4 * SQUARE * n)) / (2 * SQUARE) : 0; }
-const float RPM_MOST = rpmFor(THRUST_MOST), RPM_IDLE = rpmFor(THRUST_IDLE);
 float sign(float v) { return v > 0 ? 1.0f : v < 0 ? -1.0f : 0.0f; }
 
-/** The drone's outside as small balls, first eight around each propeller. */
-engine::Feel outside() {
+/** The drone's outside as small balls, first those around each propeller. */
+engine::Feel outside(const Kind& kind) {
   engine::Feel all;
-  const auto one = [&](float x, float y, float z, float r) { all.balls.push_back({{x, y, z}, r}); };
-  const auto four = [&](float x, float y, float z, float r) { for (const float a : {1.0f, -1.0f}) for (const float b : {1.0f, -1.0f}) one(a * x, b * y, z, r); };
-  for (const auto& [a, b] : MOTORS) for (int n = 0; n < 8; n++) { const float k = static_cast<float>(n) * PI / 4; one(a * ARM + 0.0235f * std::cos(k), b * ARM + 0.0235f * std::sin(k), BLADES_AT, 0.002f); }
-  four(0.034f, 0.034f, -0.0097f, 0.0028f); four(0.0245f, 0.0135f, -0.004f, 0.0035f); four(0.0085f, 0.0115f, -0.01f, 0.0025f); four(0.0105f, 0.0105f, 0.0185f, 0.0025f);
-  for (const float s : {-0.0035f, 0.0035f}) for (const float far : {0.0192f, -0.0192f}) { one(far, s, 0.0195f, 0.002f); one(s, far, 0.0195f, 0.002f); }       // the 3D sensors
-  one(0.0262f, 0, -0.004f, 0.0074f);              // the camera, as far as its picture begins: it never looks inside things
-  one(0.0165f, 0.004f, -0.0083f, 0.0017f); one(0.0165f, -0.004f, -0.0083f, 0.0017f);
-  all.kg = MASS; all.turns = INERTIA; all.grip = 0.4f; all.spring = 0.35f;
+  for (std::size_t m = 0; m < 4; m++) for (int n = 0; n < kind.round; n++) {
+    const float k = static_cast<float>(n) * 2 * PI / static_cast<float>(kind.round);
+    all.balls.push_back({kind.motor(m, kind.bladesAt) + Vec3{std::cos(k), std::sin(k), 0} * kind.roundAt, kind.roundSize});
+  }
+  for (const auto& [x, y, z, r] : kind.balls) all.balls.push_back({{x, y, z}, r});
+  all.kg = kind.mass; all.turns = kind.inertia; all.grip = 0.4f; all.spring = 0.35f;
   return all;
 }
-int propOf(int ball) { return ball >= 0 && ball < 32 ? ball / 8 : -1; }
 
 }  // namespace
 
-float thrustAt(float rpm) { return std::max(LINEAR * rpm + SQUARE * rpm * rpm, 0.0f); }
-float hoverRpm() { static const float rpm = rpmFor(MASS * GRAVITY / 4); return rpm; }
-
-Flight::Flight(engine::Solid& solid_, Vec3 start_, float turn_) : solid(solid_), start(start_), turn(turn_) {
+Flight::Flight(const Kind& kind_, engine::Solid& solid_, Vec3 start_, float turn_) : kind(kind_), solid(solid_), start(start_), turn(turn_) {
   now.turn = {std::cos(turn), -std::sin(turn), 0, std::sin(turn), std::cos(turn), 0, 0, 0, 1};
-  body = solid.add(outside(), start, now.turn);
+  body = solid.add(outside(kind), start, now.turn);
   reset();
 }
 
@@ -67,14 +48,14 @@ void Flight::reset() {
   now = {start, {}, {}, {std::cos(turn), -std::sin(turn), 0, std::sin(turn), std::cos(turn), 0, 0, 0, 1}, false};
   solid.put(body, now);
   w = sway = {}; yaw = turn; hold = start.z; rpm = {}; angle = {0, 1, 2, 3};
-  on = flown = crashed = false; landed = grounded = true; charge = 1; volts = 4.2f; over = sat = loose = slide = 0;
+  on = flown = crashed = false; landed = grounded = true; charge = 1; volts = kind.restVolts.back(); over = sat = loose = slide = 0;
   lit = {}; switched = {}; hits.clear(); pressed.clear();
 }
 
 void Flight::place(Vec3 at, float way) {
   now = {at, {}, {}, {std::cos(way), -std::sin(way), 0, std::sin(way), std::cos(way), 0, 0, 0, 1}, false};
   solid.put(body, now); solid.wake(body);
-  w = sway = {}; yaw = way; hold = at.z; rpm.fill(hoverRpm()); over = sat = slide = 0; loose = 1;
+  w = sway = {}; yaw = way; hold = at.z; rpm.fill(kind.hoverRpm()); over = sat = slide = 0; loose = 1;
   on = charge > 0; flown = true; crashed = landed = grounded = false;
 }
 
@@ -89,13 +70,18 @@ void Flight::light(std::size_t which) { switched[which] = !switched[which]; }
 
 /** What the motors take out of the battery, and the voltage left under that load. */
 void Flight::drain(float seconds) {
-  float push = 0;
-  for (const float one : rpm) push += thrustAt(one);
-  const float amps = (on ? KIT_AMPS * between(push * 1000 / GRAVITY, GRAMS, AMPS) + SENSOR_AMPS : 0) + LAMP_AMPS * (lit[0] + lit[1]);
-  charge = std::max(0.0f, charge - amps * seconds / 3600 / BATTERY_AH);
-  volts = between(charge, TENTHS, REST_VOLTS) - SAG_OHMS * amps;
+  const float resting = between(charge, {}, kind.restVolts);
+  float amps = kind.lampAmps * (lit[0] + lit[1]);
+  if (on) {
+    float push = 0;
+    amps += kind.boardWatts / resting + kind.boardAmps;
+    for (const float one : rpm) { const float grams = kind.thrustAt(one) * 1000 / GRAVITY; push += grams; if (!kind.together) amps += kind.moreAmps * between(grams, kind.grams, kind.amps); }
+    if (kind.together) amps += kind.moreAmps * between(push, kind.grams, kind.amps);
+  }
+  charge = std::max(0.0f, charge - amps * seconds / 3600 / kind.batteryAh);
+  volts = between(charge, {}, kind.restVolts) - kind.sagOhms * amps;
   if (charge <= 0) on = false;
-  const float full = charge > 0 ? std::clamp((volts - LAMP_OUT) / (LAMP_FULL - LAMP_OUT), 0.0f, 1.0f) : 0;
+  const float full = charge > 0 ? std::clamp((volts - kind.lampVolts[0]) / (kind.lampVolts[1] - kind.lampVolts[0]), 0.0f, 1.0f) : 0;
   for (std::size_t k = 0; k < 2; k++) lit[k] = switched[k] ? full : 0;
 }
 
@@ -105,8 +91,8 @@ void Flight::begin() {
   hits.clear(); pressed.clear(); slide = 0;
   read();
   for (std::size_t k = 0; k < 4; k++) {           // air pushed back by what is right below
-    const float low = solid.free(now.at + outOf(now.turn, {MOTORS[k][0] * ARM, MOTORS[k][1] * ARM, BLADES_AT}), {0, 0, -1}, 0.3f), part = 0.0255f / (4 * std::max(low, 0.0378f));
-    lift[k] = low < 0.3f ? 1 + 11.36859f * part * part : 1;
+    const float low = solid.free(now.at + outOf(now.turn, kind.motor(k, kind.bladesAt)), {0, 0, -1}, kind.groundReach), part = kind.blade / (4 * std::max(low, kind.groundNearest));
+    lift[k] = low < kind.groundReach ? 1 + 11.36859f * part * part : 1;
   }
 }
 
@@ -123,9 +109,9 @@ std::array<float, 4> Flight::wanted(const Stick& stick) {
   std::uniform_real_distribution<float> evenly(-0.0019f, 0.0019f);
   sway = sway * (1 - TICK / 0.6f) + Vec3{evenly(dice), evenly(dice), evenly(dice)};
   /** The push one way, ahead or sideways: how it is held, how it leans, how fast it goes now and may go. */
-  const auto along = [](float held, float tip, float fast, float top) {
+  const auto along = [this](float held, float tip, float fast, float top) {
     // Leaning speeds it up, further for a higher top speed; close to that speed something holds it back.
-    const float tilt = std::min(0.6f * std::sqrt(top / 4.7f), 0.62f), drag = AIR.x / MASS, from = std::max(0.0f, top - (GRAVITY * std::tan(tilt) - drag * top) / 3), much = std::abs(tip);
+    const float tilt = std::min(0.6f * std::sqrt(top / 4.7f), 0.62f), drag = kind.air.x / kind.mass, from = std::max(0.0f, top - (GRAVITY * std::tan(tilt) - drag * top) / 3), much = std::abs(tip);
     return (1 - much) * 3 * (held * top * (1 + drag / 3) - fast) + sign(tip) * GRAVITY * std::tan(tilt * much) - sign(fast) * much * 3 * std::max(0.0f, std::abs(fast) - from);
   };
   float front = along(stick.ahead, stick.leanAhead, c * (v.x + sway.x) + s * (v.y + sway.y), stick.top);
@@ -135,7 +121,7 @@ std::array<float, 4> Flight::wanted(const Stick& stick) {
     const float* way = std::hypot(steered[0], steered[1]) > 0.05f ? steered : std::hypot(fast[0], fast[1]) > 0.2f ? fast : nullptr;
     if (way) {
       const float far = std::hypot(way[0], way[1]), a = way[0] / far, b = way[1] / far, going = a * fast[0] + b * fast[1], across = b * fast[0] - a * fast[1];
-      const float top = BOOST_TOP / std::hypot(a / stick.top, b / stick.strafe), more = std::clamp(3 * (top - going) + AIR.x / MASS * top, 0.0f, GRAVITY * BOOST_LEAN);
+      const float top = BOOST_TOP / std::hypot(a / stick.top, b / stick.strafe), more = std::clamp(3 * (top - going) + kind.air.x / kind.mass * top, 0.0f, GRAVITY * BOOST_LEAN);
       front = a * more - 1.5f * b * across; side = b * more + 1.5f * a * across;    // along that way as hard as it can; what goes across it dies out
     }
   }
@@ -143,15 +129,15 @@ std::array<float, 4> Flight::wanted(const Stick& stick) {
   float rise = stick.climb * (stick.climb > 0 ? CLIMB : SINK);
   if (stick.climb != 0) hold = now.at.z + v.z * 0.15f; else rise = std::clamp(3 * (hold - now.at.z), -0.8f, 0.8f);
   const Vec3 f{px * hard, py * hard, std::clamp(6 * (rise - v.z - sway.z * 0.5f) + GRAVITY, 3.0f, 16.0f)}, up{r[2], r[5], r[8]};
-  const float all = std::clamp(MASS * dot(f, up), 0.08f, 4 * THRUST_MOST);
+  const float all = std::clamp(kind.mass * dot(f, up), 0.18f * kind.mass * GRAVITY, 4 * kind.most);
   // The way it should be turned, and how far off it is.
   const float cy = std::cos(yaw), sy = std::sin(yaw);
   const Vec3 z = engine::unit(f), y = engine::unit({-z.z * sy, z.z * cy, z.x * sy - z.y * cy}), x = cross(y, z);
   const Vec3 ex = into(r, x), ey = into(r, y), ez = into(r, z);
   const Vec3 wrong{(ez.y - ey.z) / 2, (ex.z - ez.x) / 2, (ey.x - ex.y) / 2};
-  const Vec3 twist{INERTIA.x * (-50 * wrong.x - 12 * w.x), INERTIA.y * (-50 * wrong.y - 12 * w.y), INERTIA.z * (-18 * wrong.z - 6 * (w.z - stick.turn * stick.spin))};
+  const Vec3 twist{kind.inertia.x * (-50 * wrong.x - 12 * w.x), kind.inertia.y * (-50 * wrong.y - 12 * w.y), kind.inertia.z * (-18 * wrong.z - 6 * (w.z - stick.turn * stick.spin))};
   std::array<float, 4> each{};
-  for (std::size_t k = 0; k < 4; k++) each[k] = std::clamp(all / 4 + twist.x * MOTORS[k][1] / (4 * ARM) - twist.y * MOTORS[k][0] / (4 * ARM) - SPINS[k] * twist.z / (4 * TWIST), THRUST_IDLE, THRUST_MOST);
+  for (std::size_t k = 0; k < 4; k++) each[k] = std::clamp(all / 4 + twist.x * MOTORS[k][1] / (4 * kind.arm) - twist.y * MOTORS[k][0] / (4 * kind.arm) - SPINS[k] * twist.z / (4 * kind.twist), kind.idle, kind.most);
   return each;
 }
 
@@ -172,17 +158,21 @@ void Flight::push(const Stick& stick) {
   const std::array<float, 4> each = flies ? wanted(stick) : std::array<float, 4>{};
 
   Vec3 twist; float up = 0;
+  const float idle = kind.rpmFor(kind.idle), most = kind.rpmFor(kind.most) * (kind.fullVolts > 0 ? std::clamp(volts / kind.fullVolts, 0.2f, 1.0f) : 1);          // a draining battery turns them less fast
   for (std::size_t k = 0; k < 4; k++) {
     // Asking for more than is needed makes up for the motors' delay.
-    const float before = rpm[k], goal = !on ? 0 : landed ? RPM_IDLE : std::clamp(before + 2.5f * (rpmFor(each[k]) - before), RPM_IDLE, RPM_MOST);
-    rpm[k] = std::max(0.0f, before + TICK * (goal >= before ? SPEED_UP * (goal - before) : SLOW_DOWN * (goal * goal - before * before) - (on ? 0.0f : 400.0f)));
+    const float before = rpm[k], goal = !on ? 0 : landed ? idle : std::clamp(before + kind.eager * (kind.rpmFor(each[k]) - before), idle, most);
+    // Switched off, only the air and what rubs in the motor slow it.
+    const float rate = !on ? -((kind.slowsBySquare ? kind.slowDown : kind.twist * kind.square / kind.wheel) * before * before + kind.coasts)
+      : goal >= before ? kind.speedUp * (goal - before) : kind.slowsBySquare ? kind.slowDown * (goal * goal - before * before) : kind.slowDown * (goal - before);
+    rpm[k] = std::max(0.0f, before + TICK * rate);
     angle[k] = std::fmod(angle[k] + SPINS[k] * rpm[k] * TICK * PI / 30, 2 * PI);
-    const float n = thrustAt(rpm[k]) * lift[k];
-    up += n; twist = twist + Vec3{MOTORS[k][1] * ARM * n, -MOTORS[k][0] * ARM * n, -SPINS[k] * (TWIST * n + WHEEL * (rpm[k] - before) / TICK)};
+    const float n = kind.thrustAt(rpm[k]) * lift[k];
+    up += n; twist = twist + Vec3{MOTORS[k][1] * kind.arm * n, -MOTORS[k][0] * kind.arm * n, -SPINS[k] * (kind.twist * n + kind.wheel * (rpm[k] - before) / TICK)};
   }
   if (flies) solid.wake(body);                    // hovering quite still is not lying still
   const Vec3 own = into(r, now.speed);
-  solid.push(body, outOf(r, {-AIR.x * own.x, -AIR.y * own.y, up - AIR.z * own.z}), outOf(r, twist));
+  solid.push(body, outOf(r, {-kind.air.x * own.x, -kind.air.y * own.y, up - kind.air.z * own.z}), outOf(r, twist));
 }
 
 /** After the world moved on: where it is now, and what it touched. */
@@ -196,20 +186,20 @@ void Flight::felt() {
     const Vec3 way = first ? one.way : one.way * -1;
     if (way.z > 0.7f) grounded = true;
     if (one.into <= 0) continue;
-    const int prop = first ? propOf(one.ball) : -1;
+    const int prop = first && one.ball >= 0 && one.ball < 4 * kind.round ? one.ball / kind.round : -1;
     const bool spinning = prop >= 0 && rpm[static_cast<std::size_t>(prop)] > 2000, room = first && one.other < 0;
     if (room) {
       slide = std::max(slide, one.along);
       if (one.into > TOO_HARD) crashed = true;
-      if (pressed.size() < 40) pressed.push_back({one.at, way, MASS * one.into * (one.into > 0.25f ? 1.35f : 1)});
+      if (pressed.size() < 40) pressed.push_back({one.at, way, kind.mass * one.into * (one.into > 0.25f ? 1.35f : 1)});
     }
     if (one.into > 0.12f || spinning) hits.push_back({one.into, spinning});
     if (!spinning) continue;
     const std::size_t k = static_cast<std::size_t>(prop);
     rpm[k] *= 0.985f;
     if (room) continue;                           // a blade strikes it on
-    const Vec3 out = one.at - now.at - outOf(now.turn, {MOTORS[k][0] * ARM, MOTORS[k][1] * ARM, 0}), swept = cross({now.turn[2], now.turn[5], now.turn[8]}, out) * SPINS[k];
-    if (const float far = length(swept); far > 1e-5f) solid.knock(one.other, one.at, swept * (0.0035f * 0.35f / far));
+    const Vec3 out = one.at - now.at - outOf(now.turn, kind.motor(k)), swept = cross({now.turn[2], now.turn[5], now.turn[8]}, out) * SPINS[k];
+    if (const float far = length(swept); far > 1e-5f) solid.knock(one.other, one.at, swept * (kind.knocks / far));
   }
 }
 

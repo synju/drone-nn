@@ -1,4 +1,4 @@
-"""drone-nn app: train a Crazyflie to fly in MuJoCo and watch it.
+"""drone-nn app: train a drone to fly in MuJoCo and watch it.
 
 Training runs in its own process (trainers/flight/train.py) that prints JSON lines;
 the preview runs in a thread here. Nothing starts on its own, only from the buttons.
@@ -27,13 +27,14 @@ from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QMessageBox, QScrollArea, QVBoxLayout, QWidget,
 )
 
-from drone_nn import model_backup
-from drone_nn.config import BEST_PATH, LATEST_PATH, ROOT, merge_settings, write_live
+from drone_nn import drones, model_backup
+from drone_nn.config import ROOT, best_path, latest_path, merge_settings, write_live
 from gui.common import (
     PageStack, PlayStopButton, TabBar, apply_dark_theme, gpu_available, load_settings,
     read_cpu_sample, read_gpu_percent, save_settings,
 )
 from gui.environment_tab import EnvironmentTab
+from gui.fields import choice, get
 from gui.flight_tab import FlightTab
 from gui.shuffler_tab import ShufflerTab
 from preview.worker import PreviewWorker
@@ -70,8 +71,10 @@ class Manager(QWidget):
         self.cpu_prev = None
 
         self.loading = True
+        saved = load_settings()
+        drones.choose(saved.get("drone", drones.FIRST))
         self._build()
-        self._restore(load_settings())
+        self._restore(saved)
         self.loading = False
         write_live(self._settings())
 
@@ -158,9 +161,16 @@ class Manager(QWidget):
                       '<span style="letter-spacing:2px;color:#3b82f6;">NN</span>')
         logo.setObjectName("logo")
         row.addWidget(logo)
-        subtitle = QLabel("Crazyflie - MuJoCo")
-        subtitle.setStyleSheet(f"color:{SUBTLE}; font-size:12px;")
-        row.addWidget(subtitle)
+        word = QLabel("Drone")
+        word.setStyleSheet(f"color:{SUBTLE}; font-size:12px;")
+        row.addSpacing(8)
+        row.addWidget(word)
+        self.drone = choice({drones.named(key).NAME: key for key in drones.KEYS}, drones.key())
+        self.drone.setMinimumWidth(190)
+        self.drone.setFocusPolicy(Qt.NoFocus)   # the keys are for flying
+        self.drone.currentIndexChanged.connect(self._on_drone)
+        self._allow_drones(True)
+        row.addWidget(self.drone)
         row.addStretch(1)
         self.cpu_label, self.gpu_label = QLabel("CPU --%"), QLabel("GPU --%")
         for label in (self.cpu_label, self.gpu_label):
@@ -182,7 +192,7 @@ class Manager(QWidget):
 
     def _tick_age(self, *_):
         panel = self.flight.preview
-        panel.set_age(age_of(BEST_PATH if panel.wishes.show == "best" else LATEST_PATH))
+        panel.set_age(age_of(best_path() if panel.wishes.show == "best" else latest_path()))
 
     # ---- settings --------------------------------------------------------- #
     def _settings(self) -> dict:
@@ -200,7 +210,7 @@ class Manager(QWidget):
         """Save every control, and hand the settings to a running trainer / preview."""
         if self.loading:
             return
-        save_settings({"tab": TABS[self.tabs.index()], "flight": self.flight.persist(),
+        save_settings({"drone": drones.key(), "tab": TABS[self.tabs.index()], "flight": self.flight.persist(),
                        "environment": self.environment.persist(),
                        "shuffler": self.shuffler.persist()})
         settings = self._settings()
@@ -209,7 +219,36 @@ class Manager(QWidget):
         if self.preview is not None and self.preview.settings != settings:
             self.preview.settings = settings
 
+    # ---- which drone ---------------------------------------------------------- #
+    def _allow_drones(self, on):
+        self.drone.setEnabled(on)
+        self.drone.setToolTip("Which drone is trained and flown. Each has its own models, backups and training: nothing is lost by changing." if on else
+                              "Stop training first: every drone has its own network.")
+
+    def _on_drone(self):
+        before, now, panel = drones.key(), get(self.drone), self.flight.preview
+        if now == before:
+            return
+        self.loading, watching = True, self.preview is not None
+        self._stop_preview()                    # all that flies, draws or sounds has the old one
+        panel.nice.close()
+        panel.sound.close()
+        drones.choose(now)
+        self.flight.set_drone(before, now)
+        self.shuffler.set_drone()
+        self.flight.set_status("")
+        self.loading = False
+        self._on_changed()
+        self._tick_age()
+        if watching:
+            self._on_preview(True)
+
     def _restore(self, saved):
+        if "drone" not in saved and "flight" in saved:      # from when there was only the Crazyflie: those numbers and colours are its own
+            flight = saved["flight"]
+            flight["other_stats"] = {"crazyflie": flight.pop("stats", {})}
+            looks = flight.setdefault("preview", {})
+            looks["other_colours"] = {"crazyflie": looks.pop("colours", {})}
         self.flight.restore(saved.get("flight", {}))
         self.environment.restore(saved.get("environment", {}))
         self.shuffler.restore(saved.get("shuffler", {}))
@@ -223,6 +262,7 @@ class Manager(QWidget):
         if self.train_proc is not None:
             self._stop_training()
             return
+        self._allow_drones(False)
         self.flight.set_status("Starting...")
         self.train_buf = b""
         proc = self.train_proc = QProcess(self)
@@ -265,6 +305,7 @@ class Manager(QWidget):
             self.train_proc.deleteLater()
         self.train_proc = None
         self.play.set_running(False)
+        self._allow_drones(True)
         if code == 0 and status == QProcess.NormalExit:
             self.flight.set_status("Stopped - latest model saved")
         elif self.flight.status.property("invalid") != "true":
@@ -275,6 +316,7 @@ class Manager(QWidget):
         if error == QProcess.FailedToStart:     # the only error without "finished"
             self.train_proc = None
             self.play.set_running(False)
+            self._allow_drones(True)
             self.flight.set_status("The trainer could not be started.", invalid=True)
 
     # ---- preview ------------------------------------------------------------ #
@@ -289,7 +331,7 @@ class Manager(QWidget):
         worker.status.connect(panel.show_status)
         worker.flying.connect(panel.set_trained)
         worker.flying.connect(self._tick_age)
-        panel.state, panel.heard = worker.state, worker.heard
+        panel.state, panel.heard, panel.points = worker.state, worker.heard, worker.points
         worker.start()
 
     def _on_moved(self, place):

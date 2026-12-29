@@ -11,12 +11,13 @@ from PySide6.QtWidgets import (
     QAbstractButton, QCheckBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from drone_nn import dress, heads, surroundings
+from drone_nn import drones, heads, surroundings
+from drone_nn import hardware as hw
 from preview.camera import FreeCamera
 from preview.worker import MOST, Wishes
 
 from .common import caption
-from .fields import ColourPick, choice, fold, get, grid, number, put
+from .fields import COLUMNS, ColourPick, choice, fold, get, grid, number, put
 from .mouse_lock import MouseLock
 from .nice_view import NiceView
 from .over_picture import Battery, bold, card
@@ -24,6 +25,7 @@ from .preview_sound import PreviewSound
 from .surroundings import Surroundings
 
 OFF_TEXT, STARTING = "Preview is off", "Starting..."
+LAMPS = {"Automatic": "auto", "On": "on", "Off": "off"}
 SHOWS = {"Show all drones": "all", "Show best drone": "best", "Show latest drone": "latest"}
 HINT = ("Hold the right mouse button to look around and fly: W A S D, Space or E up, Ctrl or Q "
         "down, Shift faster, wheel changes the speed. V: drone view. P: pause. S and Shift+S: sound louder and quieter. F: full screen.")
@@ -114,7 +116,7 @@ class Picture(QWidget):
     resized = Signal()
     seen = Signal(bool)
     landed = Signal()
-    key = Signal(str)                   # "V", "P", "S", "Shift+S", "F" or "Escape"
+    key = Signal(str)                   # "V", "3", "P", "S", "Shift+S", "F" or "Escape"
 
     def __init__(self, camera, parent=None):
         super().__init__(parent)
@@ -172,8 +174,9 @@ class Picture(QWidget):
             self.page.setGeometry(0 if self.covered else -self.width() - 50, 0,
                                   self.width(), self.height())
 
-    def show_score(self, now, last, left, charge, volts, average, many, limited):
-        """This flight's points so far, those of the last one, and the average of training.
+    def show_score(self, now, last, left, charge, volts, far, caught, average, many, limited):
+        """This flight's points so far, those of the last one, the average of training, how far it is from its
+        target and how long the next spot was between the two lines in this flight.
         One drone also shows its battery and how long its flight can still last. Slow enough to read."""
         moment = time.perf_counter()
         if moment < self.score_due:
@@ -181,7 +184,9 @@ class Picture(QWidget):
         self.score_due = moment + 0.2
         pairs = [("Score now (all drones)" if many else "Score now", f"{now:.1f}"),
                  ("Last", "--" if last is None else f"{last:.1f}"),
-                 ("Training average", average)]
+                 ("Training average", average),
+                 ("Distance to target", f"{100 * far:.0f} cm" if far < 1.0 else f"{far:.2f} m"),
+                 ("Between lines", f"{caught:.1f} s")]
         if not many:
             pairs.append(("Time left" if limited else "Battery left",
                           f"{int(left) // 60}:{int(left) % 60:02d}"))
@@ -224,6 +229,16 @@ class Picture(QWidget):
         low = self.height() - 14 if self.score.isHidden() else self.score.y() - 8
         self.doing.move(self.width() - self.doing.width() - 14, low - self.doing.height())
 
+    shape = 1.0                         # how much wider the drone's own picture is than high
+
+    def set_shape(self, shape):
+        self.shape = shape
+        self._place_small()
+
+    def _place_small(self):
+        side = round(0.3 * min(self.width(), self.height()))
+        self.small.setGeometry(14, self.height() - side - 14, round(side * self.shape), side)
+
     def _place_fps(self):
         self.fps.adjustSize()
         self.fps.move(self.width() - self.fps.width() - 10, 10)
@@ -256,8 +271,7 @@ class Picture(QWidget):
         self._place_paused()
         self._place_doing()
         self._place_page()
-        side = round(0.3 * min(self.width(), self.height()))
-        self.small.setGeometry(14, self.height() - side - 14, side, side)
+        self._place_small()
         self.resized.emit()
         super().resizeEvent(event)
 
@@ -341,6 +355,8 @@ class Picture(QWidget):
             pass
         elif key == Qt.Key_V:
             self.key.emit("V")
+        elif key == Qt.Key_3:
+            self.key.emit("3")
         elif key == Qt.Key_P:
             self.key.emit("P")
         elif key == Qt.Key_S:
@@ -381,8 +397,9 @@ class PreviewPanel(QWidget):
         self.col.setSpacing(8)
         self.picture = Picture(self.camera)
         self.col.addWidget(self.picture)
+        self.points = lambda: None              # of the first drone's 3D map; the same
         self.state = lambda seconds: b""        # where everything is; manager.py gives the real one
-        self.nice = NiceView(self.picture, lambda seconds: self.state(seconds))
+        self.nice = NiceView(self.picture, lambda seconds: self.state(seconds), lambda: self.points())
         self.heard = lambda: None               # what there is to hear, the same
         self.sound = PreviewSound(lambda: self.heard())
 
@@ -405,9 +422,14 @@ class PreviewPanel(QWidget):
         self.targets.setToolTip("The point each drone must fly to.")
         self.lines = QCheckBox("Show lines")
         self.lines.setToolTip("A line from each drone to its target.")
+        self.center = QCheckBox("Show center lines")
+        self.center.setToolTip("The two upright lines in the drone's own view. The network always sees them, "
+                               "and earns points while the future target, the red dot, is between them.")
+        self.points_on = QCheckBox("Show 3D points")
+        self.points_on.setToolTip("What the drone's scanner found: the 3D map that the network gets, in the room and over the "
+                                  "drone's own view. Orange is close to the drone, blue 6 m away or more (3).")
+        self.points_on.setChecked(True)
         self.drone_view = QCheckBox("Drone view")
-        self.drone_view.setToolTip("What the drone's own camera sees: 320 x 320, grey, 87 degrees "
-                                   "wide. Off: fly around freely.")
         self.mini = QCheckBox("Mini view")
         self.mini.setToolTip("In full screen (F), the drone's own view in the bottom left corner "
                              "while you fly around freely.")
@@ -424,22 +446,42 @@ class PreviewPanel(QWidget):
         ticks.addWidget(self.lines)
         ticks.addWidget(self.drone_view)
         ticks.addWidget(self.mini)
+        ticks.addWidget(self.center)
+        ticks.addStretch(1)
+        self.col.addLayout(ticks)
+        amounts = QHBoxLayout()             # a row of their own: the preview can't be narrower than its widest one
+        amounts.setSpacing(18)
         self.target_size = number(2.5, 0.5, 20.0, 1, 0.5, " cm", "How wide a target is drawn. The spot after it is a "
                                   "bit smaller. Only for show: how close counts as reached stays the same.")
         sized = QHBoxLayout()
         sized.setSpacing(6)
         sized.addWidget(caption("Target size"))
         sized.addWidget(self.target_size)
-        ticks.addLayout(sized)
+        amounts.addWidget(self.points_on)
+        amounts.addLayout(sized)
         self.loud = number(60, 0, 100, 0, 10, "%", "How loud the propellers are, as in the Play tab (S and Shift+S). "
                            "Bumps stay as loud. 0%: no sound at all.")
         sounds = QHBoxLayout()
         sounds.setSpacing(6)
         sounds.addWidget(caption("Sound"))
         sounds.addWidget(self.loud)
-        ticks.addLayout(sounds)
-        ticks.addStretch(1)
-        self.col.addLayout(ticks)
+        amounts.addLayout(sounds)
+        amounts.addStretch(1)
+        self.col.addLayout(amounts)
+        lamps = QHBoxLayout()
+        lamps.setSpacing(18)
+        self.lamps = {}
+        for key, name in (("front_light", "Front light"), ("bottom_light", "Bottom light")):
+            self.lamps[key] = choice(LAMPS, "auto", tip=(
+                "The drone's own light. Automatic: it comes on in the dark, as in training. On and Off hold "
+                "whatever the room is like. Only here, not in training."))
+            one = QHBoxLayout()
+            one.setSpacing(6)
+            one.addWidget(caption(name))
+            one.addWidget(self.lamps[key])
+            lamps.addLayout(one)
+        lamps.addStretch(1)
+        self.col.addLayout(lamps)
         self.new_room = QPushButton("New room")
         self.new_room.setToolTip("Another random room. It stays until you ask for the next one.")
         self.new_start = QPushButton("New start")
@@ -468,14 +510,16 @@ class PreviewPanel(QWidget):
         self.colours = {part: ColourPick(name, "With all drones shown, their propellers keep the colours "
                                          "that tell them apart." if part == "propellers" else
                                          "Only for show: the network does not know of it.")
-                        for part, name in dress.PARTS.items()}
+                        for one in map(drones.named, drones.KEYS) for part, name in one.PARTS.items()}      # of any drone
+        self.painted = {}                       # the colours of the other drones, by their keys
         self.age = caption("--")
         self.col.addWidget(self.age, 0, Qt.AlignLeft)
         hint = caption(HINT)
         hint.setWordWrap(True)
         self.col.addWidget(hint)
         look, self.look = fold("Head and colours", grid(
-            [("Head", self.head), *((dress.PARTS[part], box) for part, box in self.colours.items())]), self.changed.emit)
+            [("Head", self.head), *((box.title, box) for box in self.colours.values())]), self.changed.emit)
+        self._show_parts()
         self.training = {"surroundings": surroundings.KINDS[0], **surroundings.DEFAULTS}    # where the training flies
         self.same_place = QCheckBox("Same as training")
         self.same_place.setChecked(True)
@@ -494,19 +538,24 @@ class PreviewPanel(QWidget):
 
         self.targets.setChecked(self.wishes.targets)
         self.lines.setChecked(self.wishes.lines)
+        self.center.setChecked(self.wishes.center)
         self._apply()
         self.switch.toggled.connect(self._on_switch)
         again.clicked.connect(self._on_restart)
         self.show_which.currentIndexChanged.connect(self._on_change)
         self.targets.toggled.connect(self._on_change)
         self.lines.toggled.connect(self._on_change)
+        self.center.toggled.connect(self._on_change)
         self.drone_view.toggled.connect(self._on_change)
         self.mini.toggled.connect(self._on_change)
+        self.points_on.toggled.connect(self._on_change)
         self.target_size.valueChanged.connect(self._on_change)
         self.loud.valueChanged.connect(self._on_change)
         self.pause.toggled.connect(self._on_pause)
         self.nicely.toggled.connect(self._on_change)
         self.same_next.toggled.connect(self._on_change)
+        for one in self.lamps.values():
+            one.currentIndexChanged.connect(self._on_change)
         self.same_place.toggled.connect(self._on_change)
         self.rooms.changed.connect(self._on_change)
         self.head.currentIndexChanged.connect(self._on_change)
@@ -554,6 +603,32 @@ class PreviewPanel(QWidget):
         self.switch.setChecked(True)            # to see it
         self.changed.emit()
 
+    def _paint(self):
+        return {part: get(self.colours[part]) for part in hw.PARTS}
+
+    def _show_parts(self):
+        """The colours of the parts that the chosen drone has, and what its camera is like."""
+        cells = self.head.parentWidget().parentWidget().layout()
+        fields = {part: box.parentWidget() for part, box in self.colours.items()}
+        for cell in fields.values():
+            cells.removeWidget(cell)
+            cell.hide()
+        for k, part in enumerate(hw.PARTS, 1):              # after the head
+            cells.addWidget(fields[part], k // COLUMNS, k % COLUMNS)
+            fields[part].show()
+        self.drone_view.setToolTip(f"What the drone's own camera sees: {hw.VIEW}. Off: fly around freely.")
+        self.points_on.setVisible(bool(hw.SCANS))          # only a drone with a scanner has any
+        self.picture.set_shape(hw.EYE_SHAPE)
+
+    def set_drone(self, before):
+        """Another one was chosen. The preview is off meanwhile, and what draws or sounds is closed."""
+        self.painted[before] = {part: get(self.colours[part]) for part in drones.named(before).PARTS}
+        colours = self.painted.pop(drones.key(), {})
+        for part in hw.PARTS:
+            self.colours[part].set(colours.get(part, ""))
+        self._show_parts()
+        self._apply()
+
     def set_fixed_start(self, fixed):
         """Whether the stage starts from one place, so there is one to choose."""
         self.new_start.setVisible(fixed)
@@ -574,6 +649,9 @@ class PreviewPanel(QWidget):
         wishes.rooms = self.training if self.same_place.isChecked() else self.rooms.values()
         wishes.show, wishes.targets = get(self.show_which), get(self.targets)
         wishes.lines, wishes.drone_view = get(self.lines), get(self.drone_view)
+        wishes.center = get(self.center)
+        wishes.points = get(self.points_on) and bool(hw.SCANS)
+        self.points_on.setEnabled(wishes.show != "all")
         self.drone_view.setEnabled(wishes.show != "all")
         wishes.target_size, wishes.paused = get(self.target_size) / 100, self.pause.isChecked()
         self.target_size.setEnabled(wishes.targets)
@@ -583,9 +661,10 @@ class PreviewPanel(QWidget):
         if wishes.through_lens:
             self.picture.land()
         wishes.same_next = get(self.same_next)
+        wishes.lamps = tuple({"on": True, "off": False}.get(get(one)) for one in self.lamps.values())
         wishes.head = get(self.head)
         self.nice.wear(wishes.head)
-        wishes.colours = {part: get(box) for part, box in self.colours.items() if get(box)}
+        wishes.colours = {part: get(box) for part, box in self.colours.items() if part in hw.PARTS and get(box)}
         self.nice.dye(wishes.colours)
         self.nice.want(surroundings.name(wishes.rooms["surroundings"], self.place[0], wishes.rooms)
                        if get(self.nicely) and self.switch.isChecked() else None)
@@ -608,6 +687,9 @@ class PreviewPanel(QWidget):
         if key == "V":
             if self.drone_view.isEnabled():
                 self.drone_view.toggle()
+        elif key == "3":
+            if self.points_on.isEnabled() and hw.SCANS:
+                self.points_on.toggle()
         elif key == "P":
             if self.pause.isEnabled():
                 self.pause.toggle()
@@ -643,7 +725,7 @@ class PreviewPanel(QWidget):
         picture.setFocus()
 
     # ---- from the preview ----------------------------------------------------- #
-    def show_frame(self, image, small=None, scores=(0.0, None, 0.0, 1.0, 4.2)):
+    def show_frame(self, image, small=None, scores=(0.0, None, 0.0, 1.0, 25.2, 0.0, 0.0)):
         if self.switch.isChecked():             # not one still on its way after switching off
             if self.wishes.nice:
                 self.picture.small.show_image(small)
@@ -669,10 +751,11 @@ class PreviewPanel(QWidget):
     # ---- remembered between runs --------------------------------------------- #
     def persist(self):
         return {"show": get(self.show_which), "targets": get(self.targets),
-                "lines": get(self.lines), "target_size": get(self.target_size), "loud": get(self.loud),
-                "drone_view": get(self.drone_view), "mini": get(self.mini),
+                "lines": get(self.lines), "center": get(self.center), "target_size": get(self.target_size), "loud": get(self.loud),
+                "drone_view": get(self.drone_view), "points": get(self.points_on), "mini": get(self.mini),
+                **{key: get(one) for key, one in self.lamps.items()},
                 "nice": get(self.nicely), "same_next": get(self.same_next), "head": get(self.head),
-                "colours": {part: get(box) for part, box in self.colours.items()},
+                "colours": self._paint(), "other_colours": self.painted,
                 "look_open": not self.look.isHidden(), "where_open": not self.where.isHidden(),
                 "same_place": get(self.same_place), "rooms": self.rooms.persist(),
                 "room": self.place[0], "start": self.place[1],
@@ -681,10 +764,11 @@ class PreviewPanel(QWidget):
     def restore(self, saved):
         """Everything but the switch: it is off when the app starts."""
         for key, widget in (("show", self.show_which), ("targets", self.targets),
-                            ("lines", self.lines), ("target_size", self.target_size), ("loud", self.loud),
-                            ("drone_view", self.drone_view), ("mini", self.mini), ("nice", self.nicely),
-                            ("same_next", self.same_next), ("head", self.head), ("same_place", self.same_place)):
+                            ("lines", self.lines), ("center", self.center), ("target_size", self.target_size), ("loud", self.loud),
+                            ("drone_view", self.drone_view), ("mini", self.mini), ("points", self.points_on), ("nice", self.nicely),
+                            ("same_next", self.same_next), ("head", self.head), ("same_place", self.same_place), *self.lamps.items()):
             put(widget, saved.get(key))
+        self.painted = dict(saved.get("other_colours") or {})
         for part, box in self.colours.items():
             put(box, (saved.get("colours") or {}).get(part))
         self.look.setVisible(bool(saved.get("look_open")))

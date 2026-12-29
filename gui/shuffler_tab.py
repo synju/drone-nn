@@ -17,6 +17,7 @@ from PySide6.QtCore import QProcess, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from drone_nn import hardware as hw
 from drone_nn import surroundings
 from drone_nn.config import ROOT
 
@@ -130,7 +131,7 @@ class ShufflerTab(QWidget):
         QShortcut(QKeySequence("M"), self, self.toggle_play).setAutoRepeat(False)
         # Only while flying: looking around needs S to go back.
         self.flying_keys = []
-        for name, action in (("V", self.toggle_view),
+        for name, action in (("V", self.toggle_view), ("3", self.toggle_points),
                              ("C", self.toggle_controls), ("S", lambda: self.change_loud(10)),
                              ("Shift+S", lambda: self.change_loud(-10)),
                              ("Return", self.view.power),
@@ -173,9 +174,24 @@ class ShufflerTab(QWidget):
         self._tell_light()
         self.view.open(os.path.join(ROOMS, self.shown))
 
+    def set_drone(self):
+        """Another one was chosen: the same room, with that one in it."""
+        was = self.view.engine is not None
+        self.view.close_engine()
+        self.view.set_drone()
+        self.opened = None
+        if was and self.shown and self.isVisible():
+            self._open()
+            self.view.pad(self.pad)
+
     def toggle_view(self):
         self.view.set_inside(not self.view.inside)
         self.changed.emit()
+
+    def toggle_points(self):
+        if hw.SCANS:
+            self.view.set_points(not self.view.points)
+            self.changed.emit()
 
     def toggle_controls(self):
         self.view.set_standard(not self.view.standard)
@@ -385,7 +401,7 @@ class ShufflerTab(QWidget):
     # ---- remembered between runs ------------------------------------------- #
     def persist(self):
         return {"rooms": self.rooms.persist(), "shown": self.shown or self.outdated, "ahead": self.ahead,
-                "playing": self.view.playing, "inside": self.view.inside, "dials": self.view.dials,
+                "playing": self.view.playing, "inside": self.view.inside, "points": self.view.points, "dials": self.view.dials, "distances": self.view.distances,
                 "standard": self.view.standard, "loud": self.view.loud,
                 "invert": self.invert.isChecked(), "detail": self.detail.currentIndex()}
 
@@ -395,10 +411,13 @@ class ShufflerTab(QWidget):
         view = self.view
         view.play(bool(saved.get("playing")))
         view.set_inside(bool(saved.get("inside", True)))
+        view.set_points(bool(saved.get("points", True)))
         dials = saved.get("dials") or {}
         if "speed" in dials:                    # from before strafing had its own
             dials = {"strafe": dials["speed"], **dials}
-        view.set_dials(dials)
+        view.set_dials({name: value for name, value in dials.items() if name != "distance"})
+        view.distances = dict(saved.get("distances") or ({"crazyflie": float(dials["zoom"])} if "zoom" in dials else {}))      # else from when that was the only drone
+        view.set_drone()
         view.set_standard(bool(saved.get("standard")))
         view.set_loud(max(0, min(100, int(saved.get("loud", 100)))))
         self.invert.setChecked(bool(saved.get("invert", True)))

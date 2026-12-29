@@ -10,10 +10,13 @@ import time
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QLabel
 
+from drone_nn import drones
+from drone_nn import hardware as hw
+
 from .over_picture import Battery, Slider
 from .room_view import HINTS, PICTURE, RoomView, hints
 
-DIALS = ("speed", "strafe", "turning", "zoom")  # in the order of flying.h
+DIALS = ("speed", "strafe", "turning", "distance")  # in the order of flying.h
 WAITS = "Getting the drone ready"
 
 
@@ -24,10 +27,12 @@ class RoomWithDrone(RoomView):
         super().__init__(parent)
         self.playing = False                    # flying the drone, not just looking around
         self.inside = True                      # through the drone's camera, not from behind
+        self.points = True                      # show what its scanner finds
         self.standard = False                   # which controls
         self.invert = True
         self.loud = 100                         # the propellers, in percent
-        self.dials = {"speed": 4.5, "strafe": 4.5, "turning": 125.0, "zoom": 0.48}     # m/s, m/s, degrees/s: sliders; m
+        self.dials = {"speed": 4.5, "strafe": 4.5, "turning": 125.0, "distance": hw.ZOOM}     # m/s, m/s, degrees/s: sliders; m
+        self.distances = {}                     # the last of these, for each drone
         self.plugged = False                    # is there a controller?
         self.told_at, self.now = 0.0, None
 
@@ -49,6 +54,7 @@ class RoomWithDrone(RoomView):
         self._fly("invert", self.invert)
         self._fly("loud", self.loud)
         self._fly("inside", self.inside)
+        self._fly("points", self.points)
         for which, name in enumerate(DIALS):
             self._fly("dial", which, self.dials[name])
         self._fly("play", self.playing)
@@ -67,6 +73,11 @@ class RoomWithDrone(RoomView):
     def set_inside(self, on):
         self.inside = on
         self._fly("inside", on)
+        self._tell()
+
+    def set_points(self, on):
+        self.points = on
+        self._fly("points", on)
         self._tell()
 
     def set_standard(self, on):
@@ -90,6 +101,16 @@ class RoomWithDrone(RoomView):
                 self._fly("dial", which, self.dials[name])
                 if name in self.sliders:
                     self.sliders[name].set_value(self.dials[name])
+
+    def _far(self, metres):
+        """How far behind the drone one is: each has its own."""
+        self.dials["distance"] = self.distances[drones.key()] = metres
+
+    def set_drone(self):
+        """Another was chosen: the engine is closed, and begins anew with that one."""
+        self.dials["distance"] = self.distances.get(drones.key(), hw.ZOOM)
+        self.now = None
+        self.battery.hide()
 
     def power(self):
         self._fly("power")
@@ -120,7 +141,8 @@ class RoomWithDrone(RoomView):
             sticks = (("Left stick", "fly"), ("Right stick", "turn, " + ("camera up, down" if behind else "up, down")), ("Right trigger", "up"), ("Left trigger", "down"))
         return (*sticks, ("LB / RB", "zoom" if behind else "turn"), ("A", "extra acceleration"), ("Press left / right stick", "front, bottom light"),
                 ("Start / Enter", "on, off"), ("B", "back to the start"), ("C", "simple controls" if self.standard else "standard controls"),
-                ("S / Shift S", f"propellers {self.loud}%"), ("V / Back", "from behind" if self.inside else "drone camera"), ("M", "look around"), ("F", "full screen"))
+                ("S / Shift S", f"propellers {self.loud}%"), ("V / Back", "from behind" if self.inside else "drone camera"),
+                *((("3", "hide 3D points" if self.points else "show 3D points"),) if hw.SCANS else ()), ("M", "look around"), ("F", "full screen"))
 
     def _advice(self):
         now, behind, key = self.now, not self.inside, "<b style='color:#f59e0b'>{}</b>".format
@@ -141,8 +163,8 @@ class RoomWithDrone(RoomView):
         if self.ready and self.engine and self.playing:
             self.now = self._state()
         there = self.now is not None and self.playing and self.now.there
-        if there and abs(self.now.zoom - self.dials["zoom"]) > 1e-3:        # with the bumpers
-            self.dials["zoom"] = self.now.zoom
+        if there and abs(self.now.zoom - self.dials["distance"]) > 1e-3:        # with the bumpers
+            self._far(self.now.zoom)
             self.changed.emit()
         if self.ready and self.playing and not there and not self.doing.text():
             self.say(WAITS)
@@ -176,7 +198,7 @@ class RoomWithDrone(RoomView):
         wide, high = self.width(), self.height()
         self.note.adjustSize()
         self.note.move((wide - self.note.width()) // 2, round(high * 0.14))
-        self.battery.move(14 + (round(wide / 2 - min(wide, high) / 2) if self.inside else 0), 14)       # what its camera sees is square
+        self.battery.move(14 + (round(wide / 2 - min(wide, high * hw.EYE_SHAPE) / 2) if self.inside else 0), 14)       # in the corner of what its camera sees
         right = wide - 10
         for slider in reversed(self.sliders.values()):
             slider.fit(high)

@@ -1,0 +1,216 @@
+<!-- Our drone: the frame of the SUPER drone (University of Hong Kong) with the scanner, camera and computer of
+     FAST-LIVO2, a 3D distance sensor looking down and two lights of our own. Every part, size, weight and
+     source is in ../drone.md. What limits the motors, and how the sensors behave, is in hardware.py.
+
+     Body frame: +x forward, +y left, +z up, from the middle of the main plate's underside.
+     Motor order and spin (seen from above):
+       m1 front right, counterclockwise     m2 rear right, clockwise
+       m3 rear left,   counterclockwise     m4 front left, clockwise
+     A propeller turns the body the opposite way: counterclockwise motors yaw it
+     clockwise (negative z torque). 0.0140 m is the torque per newton of thrust, from the motor's
+     power and speed at each row of its maker's table.
+     The meshes are made from the full model by ../blender/simple.py. -->
+<mujoco model="drone-nn">
+  <compiler inertiafromgeom="false" autolimits="true" meshdir="../assets/drone"/>
+  <option timestep="0.002" integrator="implicitfast"/>
+  <statistic extent="2" center="0 0 1" meansize="0.05"/>
+
+  <visual>
+    <global offwidth="800" offheight="560"/>
+    <map znear="0.004" zfar="40"/>
+    <quality shadowsize="2048"/>
+    <headlight diffuse="0.45 0.45 0.45" ambient="0.35 0.35 0.35" specular="0 0 0"/>
+    <rgba haze="0.55 0.68 0.8 1"/>
+  </visual>
+
+  <default>
+    <default class="visual">
+      <geom type="mesh" group="2" contype="0" conaffinity="0"/>
+    </default>
+    <!-- What can hit things. Hidden: group 3. -->
+    <default class="collision">
+      <geom group="3"/>
+    </default>
+    <default class="obstacle">
+      <geom material="obstacle"/>
+    </default>
+    <default class="motor">
+      <motor ctrlrange="0 40"/>
+    </default>
+  </default>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.55 0.7 0.85" rgb2="0.2 0.35 0.55"
+             width="256" height="1536"/>
+    <texture name="grid" type="2d" builtin="checker" mark="edge" width="300" height="300"
+             rgb1="0.30 0.34 0.38" rgb2="0.25 0.29 0.33" markrgb="0.6 0.65 0.7"/>
+    <material name="grid" texture="grid" texuniform="true" texrepeat="1 1"/>
+    <material name="target" rgba="1 0.45 0.1 0.45" emission="0.6"/>
+
+    <material name="arms" rgba=".10 .10 .105 1"/>
+    <material name="legs" rgba=".10 .10 .105 1"/>
+    <material name="base" rgba=".10 .10 .105 1"/>
+    <material name="metal" rgba=".70 .71 .72 1"/>
+    <material name="boards" rgba=".06 .14 .11 1"/>
+    <material name="motors" rgba=".11 .11 .115 1"/>
+    <material name="coils" rgba=".80 .42 .20 1"/>
+    <material name="propellers" rgba=".68 .69 .70 1"/>
+    <material name="battery" rgba=".12 .12 .13 1"/>
+    <material name="camera" rgba=".09 .09 .095 1"/>
+    <material name="lens" rgba=".08 .08 .16 1"/>
+    <material name="scanner" rgba=".74 .75 .77 1"/>
+    <material name="dome" rgba=".06 .16 .42 1"/>
+    <material name="wires" rgba=".11 .11 .11 1"/>
+    <material name="red" rgba=".72 .08 .06 1"/>
+    <material name="plug" rgba=".90 .62 .08 1"/>
+    <material name="led" rgba="0.95 0.85 0.45 1"/>
+    <material name="obstacle" rgba="0.55 0.5 0.42 1"/>
+
+    <mesh name="arms" file="arms.obj" inertia="shell"/>
+    <mesh name="legs" file="legs.obj" inertia="shell"/>
+    <mesh name="base" file="base.obj" inertia="shell"/>
+    <mesh name="metal" file="metal.obj" inertia="shell"/>
+    <mesh name="boards" file="boards.obj" inertia="shell"/>
+    <mesh name="motors" file="motors.obj" inertia="shell"/>
+    <mesh name="coils" file="coils.obj" inertia="shell"/>
+    <mesh name="propellers" file="propellers.obj" inertia="shell"/>
+    <mesh name="battery" file="battery.obj" inertia="shell"/>
+    <mesh name="camera" file="camera.obj" inertia="shell"/>
+    <mesh name="lens" file="lens.obj" inertia="shell"/>
+    <mesh name="scanner" file="scanner.obj" inertia="shell"/>
+    <mesh name="dome" file="dome.obj" inertia="shell"/>
+    <mesh name="wires" file="wires.obj" inertia="shell"/>
+    <mesh name="red" file="red.obj" inertia="shell"/>
+    <mesh name="plug" file="plug.obj" inertia="shell"/>
+  </asset>
+
+  <worldbody>
+    <geom name="floor" type="plane" size="0 0 0.05" material="grid"/>
+
+    <body name="target" mocap="true" pos="0 0 1">
+      <!-- Group 1, so what measures distances passes through it. -->
+      <geom name="target" type="sphere" size="0.05" material="target" group="1"
+            contype="0" conaffinity="0"/>
+    </body>
+
+    <!-- Obstacles. They wait far below the ground; flight.py moves some of them into
+         each flight. Pillars reach above the highest target; boxes can be flown over. -->
+    <body name="obstacle0" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="cylinder" size="0.05 1.75"/>
+    </body>
+    <body name="obstacle1" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="cylinder" size="0.07 1.75"/>
+    </body>
+    <body name="obstacle2" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="cylinder" size="0.09 1.75"/>
+    </body>
+    <body name="obstacle3" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="cylinder" size="0.11 1.75"/>
+    </body>
+    <body name="obstacle4" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="cylinder" size="0.13 1.75"/>
+    </body>
+    <body name="obstacle5" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="cylinder" size="0.15 1.75"/>
+    </body>
+    <body name="obstacle6" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="box" size="0.15 0.15 0.25"/>
+    </body>
+    <body name="obstacle7" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="box" size="0.2 0.3 0.4"/>
+    </body>
+    <body name="obstacle8" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="box" size="0.3 0.2 0.6"/>
+    </body>
+    <body name="obstacle9" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="box" size="0.25 0.25 0.75"/>
+    </body>
+    <body name="obstacle10" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="box" size="0.4 0.2 0.5"/>
+    </body>
+    <body name="obstacle11" mocap="true" pos="0 0 -50">
+      <geom class="obstacle" type="box" size="0.15 0.35 0.9"/>
+    </body>
+
+    <body name="drone" pos="0 0 1">
+      <freejoint name="drone"/>
+      <!-- Added up from all parts, each where it sits: 1718 g. -->
+      <inertial pos="0 0.0005 -0.0012" mass="1.7179" diaginertia="0.0076 0.0103 0.0098"/>
+      <light name="sun" directional="true" mode="trackcom" pos="-0.6 -0.4 3"
+             dir="0.2 0.13 -1" diffuse="0.6 0.6 0.6" specular="0.2 0.2 0.2"/>
+
+      <!-- Propellers and motors. -->
+      <geom class="collision" type="cylinder" size="0.0889 0.004" pos="0.099 -0.099 -0.0276"/>
+      <geom class="collision" type="cylinder" size="0.0889 0.004" pos="-0.099 -0.099 -0.0276"/>
+      <geom class="collision" type="cylinder" size="0.0889 0.004" pos="-0.099 0.099 -0.0276"/>
+      <geom class="collision" type="cylinder" size="0.0889 0.004" pos="0.099 0.099 -0.0276"/>
+      <geom class="collision" type="cylinder" size="0.0168 0.0178" pos="0.099 -0.099 -0.0128"/>
+      <geom class="collision" type="cylinder" size="0.0168 0.0178" pos="-0.099 -0.099 -0.0128"/>
+      <geom class="collision" type="cylinder" size="0.0168 0.0178" pos="-0.099 0.099 -0.0128"/>
+      <geom class="collision" type="cylinder" size="0.0168 0.0178" pos="0.099 0.099 -0.0128"/>
+      <!-- Arms, the body from the controllers to the top plate, scanner and its dome. -->
+      <geom class="collision" type="box" size="0.14 0.009 0.0045" pos="0 0 0.0035" euler="0 0 45"/>
+      <geom class="collision" type="box" size="0.14 0.009 0.0045" pos="0 0 0.0035" euler="0 0 -45"/>
+      <geom class="collision" type="box" size="0.0655 0.0755 0.0265" pos="0 0 0.0215"/>
+      <geom class="collision" type="box" size="0.0325 0.0325 0.017" pos="0 0 0.065"/>
+      <geom class="collision" type="cylinder" size="0.0255 0.0135" pos="0 0 0.0951"/>
+      <geom class="collision" type="box" size="0.012 0.012 0.006" pos="-0.076 0 0.060"/>
+      <geom class="collision" type="box" size="0.042 0.013 0.0035" pos="0 0.046 0.0545"/>
+      <!-- Camera with its bracket and lens, the front light. -->
+      <geom class="collision" type="box" size="0.0275 0.0195 0.0165" pos="0.0835 0 0.0285"/>
+      <geom class="collision" type="cylinder" size="0.0195 0.0165" pos="0.1265 0 0.0275" zaxis="1 0 0"/>
+      <geom class="collision" type="box" size="0.0175 0.0085 0.0095" pos="0.1105 0.0325 0.0355"/>
+      <!-- Controllers, battery with its holder, plug and cable, belly board, four feet. -->
+      <geom class="collision" type="box" size="0.0525 0.028 0.0155" pos="0 0 -0.0155"/>
+      <geom class="collision" type="box" size="0.0525 0.028 0.026" pos="0 0 -0.0575"/>
+      <geom class="collision" type="box" size="0.0725 0.0225 0.018" pos="-0.032 0 -0.0655"/>
+      <geom class="collision" type="box" size="0.0225 0.0085 0.016" pos="-0.0865 0 -0.041"/>
+      <geom class="collision" type="box" size="0.017 0.009 0.003" pos="0 0 -0.0865"/>
+      <geom class="collision" type="box" size="0.002 0.004 0.031" pos="0.0495 0.0335 -0.066" euler="5 0 0"/>
+      <geom class="collision" type="box" size="0.002 0.004 0.031" pos="0.0495 -0.0335 -0.066" euler="-5 0 0"/>
+      <geom class="collision" type="box" size="0.002 0.004 0.031" pos="-0.0495 0.0335 -0.066" euler="5 0 0"/>
+      <geom class="collision" type="box" size="0.002 0.004 0.031" pos="-0.0495 -0.0335 -0.066" euler="-5 0 0"/>
+
+      <geom class="visual" mesh="arms" material="arms"/>
+      <geom class="visual" mesh="legs" material="legs"/>
+      <geom class="visual" mesh="base" material="base"/>
+      <geom class="visual" mesh="metal" material="metal"/>
+      <geom class="visual" mesh="boards" material="boards"/>
+      <geom class="visual" mesh="motors" material="motors"/>
+      <geom class="visual" mesh="coils" material="coils"/>
+      <geom class="visual" mesh="propellers" material="propellers"/>
+      <geom class="visual" mesh="battery" material="battery"/>
+      <geom class="visual" mesh="camera" material="camera"/>
+      <geom class="visual" mesh="lens" material="lens"/>
+      <geom class="visual" mesh="scanner" material="scanner"/>
+      <geom class="visual" mesh="dome" material="dome"/>
+      <geom class="visual" mesh="wires" material="wires"/>
+      <geom class="visual" mesh="red" material="red"/>
+      <geom class="visual" mesh="plug" material="plug"/>
+      <geom class="visual" type="cylinder" size="0.0011 0.0004" pos="0.1278 0.032 0.034" zaxis="1 0 0" material="led"/>
+      <geom class="visual" type="box" size="0.00495 0.00495 0.0004" pos="0.009 0 -0.0894" material="led"/>
+
+      <!-- Hikrobot MV-CA013-21UC, 6 mm lens: the middle 1024 x 1024 pixels, 43.2 degrees both ways.
+           MuJoCo cameras look along their own -z: x is right (body -y), y is up. -->
+      <camera name="front" pos="0.143 0 0.0275" xyaxes="0 -1 0 0 0 1" fovy="43.2"/>
+      <!-- Livox Mid-360: everything around, from 7 degrees below level to 52 above, worked out in flight.py. -->
+      <site name="scanner" pos="0 0 0.0875" group="5"/>
+      <!-- VL53L5CX, looking down. -->
+      <site name="depth_down" pos="-0.008 0 -0.0862" group="5"/>
+      <site name="light_front" pos="0.1282 0.032 0.034" group="5"/>
+      <site name="light_down" pos="0.009 0 -0.0900" group="5"/>
+
+      <site name="m1" pos="0.099 -0.099 0" group="5"/>
+      <site name="m2" pos="-0.099 -0.099 0" group="5"/>
+      <site name="m3" pos="-0.099 0.099 0" group="5"/>
+      <site name="m4" pos="0.099 0.099 0" group="5"/>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <motor class="motor" name="m1" site="m1" gear="0 0 1 0 0 -0.0140"/>
+    <motor class="motor" name="m2" site="m2" gear="0 0 1 0 0 0.0140"/>
+    <motor class="motor" name="m3" site="m3" gear="0 0 1 0 0 -0.0140"/>
+    <motor class="motor" name="m4" site="m4" gear="0 0 1 0 0 0.0140"/>
+  </actuator>
+</mujoco>

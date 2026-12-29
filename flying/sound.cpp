@@ -6,10 +6,8 @@
 namespace drone {
 
 namespace {
-constexpr float PI = 3.14159265f, RATE = engine::Sounding::RATE;
+constexpr float RATE = engine::Sounding::RATE;
 constexpr std::size_t WAVE = 4096;
-// How strong each multiple of one turn is: two blades pass twice a turn, brushes spark six times.
-constexpr std::array<float, 19> PARTS{0, 0.16f, 1, 0.1f, 0.5f, 0.07f, 0.42f, 0.05f, 0.22f, 0.04f, 0.12f, 0.03f, 0.2f, 0.02f, 0.07f, 0.02f, 0.06f, 0.01f, 0.08f};
 constexpr std::array<float, 8> WAYS{0.0231f, 0.0293f, 0.0347f, 0.0419f, 0.0243f, 0.0281f, 0.0361f, 0.0407f};       // s
 constexpr float DIES = 0.075f, ROOM = 0.016f;
 }  // namespace
@@ -28,10 +26,10 @@ float Sound::Filter::take(float x) {
   return y;
 }
 
-Sound::Sound() : wave(WAVE + 1) {
+Sound::Sound(const Kind& kind) : hover(kind.hoverRpm()), wave(WAVE + 1) {
   float most = 0;
   for (std::size_t k = 0; k <= WAVE; k++) {
-    for (std::size_t n = 1; n < PARTS.size(); n++) wave[k] += PARTS[n] * std::sin(2 * PI * static_cast<float>(n * (k % WAVE)) / WAVE);
+    for (std::size_t n = 1; n < kind.tones.size(); n++) wave[k] += kind.tones[n] * std::sin(2 * PI * static_cast<float>(n * (k % WAVE)) / WAVE);
     most = std::max(most, std::abs(wave[k]));
   }
   for (float& one : wave) one /= most;
@@ -56,7 +54,7 @@ void Sound::frame(std::span<const Heard> drones, float hum) {
       its.who = one.who;
       float strong = 0;
       for (std::size_t k = 0; k < 4; k++) {
-        const float part = one.rpm[k] / hoverRpm();
+        const float part = one.rpm[k] / hover;
         its.pitch[k].goal = one.rpm[k] / 60; its.size[k].goal = 0.1f * hum * one.near * std::min(std::pow(part, 1.8f), 2.0f); its.sides[k].goal = one.sides[k];
         strong += part * part * part / 4;
       }

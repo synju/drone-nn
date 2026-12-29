@@ -1,4 +1,4 @@
-"""drone-nn: a neural network that learns to fly a Crazyflie in MuJoCo."""
+"""drone-nn: a neural network that learns to fly a drone in MuJoCo."""
 
 import os
 

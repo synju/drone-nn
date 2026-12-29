@@ -10,14 +10,15 @@ import subprocess
 from pathlib import Path
 
 OUT = Path(__file__).parent / "textures"
-PX = 44                                     # pixels per millimetre
+PX = 44                                     # pixels per millimetre, unless a board says otherwise
 FONT = "DejaVu Sans"
 
 
 class Board:
     """``size`` is the area the texture covers, centred on ``centre``; both in mm."""
 
-    def __init__(self, name, size, centre=(0, 0), seed=1, inside=None):
+    def __init__(self, name, size, centre=(0, 0), seed=1, inside=None, fine=PX, back="#07090b", trace="#0e1317"):
+        self.fine, self.back, self.trace = fine, back, trace
         self.name, self.size, self.centre = name, size, centre
         self.rng = random.Random(seed)
         self.inside = inside or (lambda x, y: True)
@@ -136,7 +137,7 @@ class Board:
         """Write name_color.png, name_metal.png (metal in blue, roughness in green) and
         name_height.png."""
         looks = {
-            "color": dict(back="#07090b", trace="#0e1317", pour="#0b0f12", pad="#d8b46c",
+            "color": dict(back=self.back, trace=self.trace, pour=self.back, pad="#d8b46c",
                           tin="#c9c8c2", silk="#dfe0dc", hole="#020202"),
             "metal": dict(back="#005200", trace="#004c00", pour="#005000", pad="#0040ff",
                           tin="#0050ff", silk="#00a800", hole="#00ff00"),
@@ -149,8 +150,8 @@ class Board:
         for look, colours in looks.items():
             body = "".join(svg.replace("{c}", colours[kind]) for want in order
                            for kind, svg in self.shapes if kind == want)
-            svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{int(w*PX)}" '
-                   f'height="{int(h*PX)}" viewBox="{cx-w/2} {-cy-h/2} {w} {h}">'
+            svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{int(w*self.fine)}" '
+                   f'height="{int(h*self.fine)}" viewBox="{cx-w/2} {-cy-h/2} {w} {h}">'
                    f'<rect x="{cx-w/2}" y="{-cy-h/2}" width="{w}" height="{h}" '
                    f'fill="{colours["back"]}"/>{body}</svg>')
             jobs.append(render(svg, f"{self.name}_{look}"))

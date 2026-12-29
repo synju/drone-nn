@@ -1,8 +1,8 @@
 """The pilot network: separate tanh networks for the motors and the value estimate.
 
-Each 3D sensor's 64 distances are first boiled down to a few numbers. The four around the
-drone share that part, since what it means to come close is the same on every side. The camera's
-picture goes through image layers of its own first.
+What the drone's distance sensors see, 64 distances for each picture, is first boiled down to a few numbers. The
+pictures around the drone share that part, since what it means to come close is the same on every side.
+The camera's picture goes through image layers of its own first.
 
 Beside the two main layers sits a memory: numbers it keeps from one decision to the next,
 blank at the start of a flight. Whoever flies the network holds them, see ``Pilot.blank``.
@@ -14,13 +14,17 @@ import torch
 from torch import nn
 from torch.distributions import Normal
 
-from .flight import ACT_DIM, DEPTH_FROM, LASERS_FROM, LIT, NEXT_FROM, OBS_DIM
-from .hardware import DEPTHS, DEPTH_SIDE, EYE_SIDE
+from .flight import ACT_DIM, DEPTH_FROM, LIT, NEXT_FROM, OBS_DIM, PLAIN_FROM
+from .hardware import DEPTHS, DEPTH_SIDE, EYE_COLOUR, EYE_LAYERS, EYE_SIDE, EYE_WIDE
 
 HIDDEN = 128
-GIST = 16                   # numbers kept from each 3D sensor's picture
+GIST = 16                   # numbers kept from each picture of distances
 ZONES = DEPTH_SIDE ** 2
+WORDS = {"up": "above", "down": "below"}
+OTHERS = [side for side in DEPTHS if side in WORDS]     # pictures not from around it, always the last ones
+AROUND = len(DEPTHS) - len(OTHERS)
 VIEW = 64                   # numbers kept from the camera's picture
+SHOWN = 3 if EYE_COLOUR else 1          # of its layers are the picture; in the others 0 is nothing
 MEMORY = 64                 # numbers remembered during a flight
 
 
@@ -32,16 +36,16 @@ def _layer(n_in, n_out, gain):
 
 
 def _eye():
-    """The image layers: (n, 1, 80, 80) to VIEW numbers. Small enough for the AI-deck's own
-    processor."""
+    """The image layers: (n, EYE_LAYERS, EYE_SIDE, EYE_WIDE), the picture, what is drawn on it and how far the
+    3D map says it all is (see hardware.eye_marked), to VIEW numbers."""
     g = 2 ** 0.5
-    layers = [nn.Conv2d(1, 16, 8, 4), nn.ReLU(), nn.Conv2d(16, 32, 4, 2), nn.ReLU(),
+    layers = [nn.Conv2d(EYE_LAYERS, 16, 8, 4), nn.ReLU(), nn.Conv2d(16, 32, 4, 2), nn.ReLU(),
               nn.Conv2d(32, 32, 3, 1), nn.ReLU(), nn.Flatten()]
     for layer in layers[::2][:3]:
         nn.init.orthogonal_(layer.weight, g)
         nn.init.zeros_(layer.bias)
     with torch.no_grad():
-        size = nn.Sequential(*layers)(torch.zeros(1, 1, EYE_SIDE, EYE_SIDE)).shape[1]
+        size = nn.Sequential(*layers)(torch.zeros(1, EYE_LAYERS, EYE_SIDE, EYE_WIDE)).shape[1]
     return nn.Sequential(*layers, _layer(size, VIEW, g), nn.Tanh())
 
 
@@ -49,7 +53,9 @@ class _Net(nn.Module):
     def __init__(self, n_out, out_gain):
         super().__init__()
         g = 2 ** 0.5
-        self.around, self.above, self.below = (_layer(ZONES, GIST, g) for _ in range(3))
+        self.around = _layer(ZONES, GIST, g)
+        for side in OTHERS:
+            setattr(self, WORDS[side], _layer(ZONES, GIST, g))
         self.eye = _eye()
         self.first = _layer(DEPTH_FROM + len(DEPTHS) * GIST + VIEW, HIDDEN, g)
         self.memory = nn.LSTM(HIDDEN, MEMORY, batch_first=True)
@@ -67,8 +73,8 @@ class _Net(nn.Module):
         per moment, and what it remembers at the end. ``view``: the picture's summary, when
         it is already known."""
         depths = obs[:, DEPTH_FROM:].unflatten(-1, (len(DEPTHS), ZONES))
-        gist = torch.cat([self.around(depths[:, :4]).flatten(-2),
-                          self.above(depths[:, 4]), self.below(depths[:, 5])], -1)
+        gist = torch.cat([self.around(depths[:, :AROUND]).flatten(-2),
+                          *(getattr(self, WORDS[side])(depths[:, AROUND + k]) for k, side in enumerate(OTHERS))], -1)
         if view is None:
             view = self.see(pictures)
         x = torch.tanh(self.first(torch.cat([obs[:, :DEPTH_FROM], torch.tanh(gist), view], -1)))
@@ -81,40 +87,58 @@ class _Net(nn.Module):
 
     def see(self, pictures):
         """The image layers alone."""
-        return self.eye(pictures.unsqueeze(1).float() / 127.5 - 1.0)
+        dark = torch.tensor([1.0] * SHOWN + [0.0] * (EYE_LAYERS - SHOWN), device=pictures.device).view(-1, 1, 1)
+        return self.eye(pictures.float() / 127.5 - dark)
 
 
-OLDER = {OBS_DIM - 4: (*range(NEXT_FROM, LASERS_FROM), LIT),       # numbers it takes: those it was not told yet
+OLDER = {OBS_DIM - 4: (*range(NEXT_FROM, NEXT_FROM + 3), LIT),     # numbers it takes: those it was not told yet
          OBS_DIM - 1: (LIT,)}
 
 
 def fitted(saved):
-    """A checkpoint from before the network was told the next spot, or that its lights are on, made
-    to fit: all it learned stays, and the new numbers do nothing until it learns to use them."""
+    """A checkpoint from before the network was told the next spot, or that its lights are on, or saw what is drawn on
+    its picture, made to fit: all it learned stays, and what is new does nothing until it learns to use it."""
+    return _with_marks(_with_numbers(saved))
+
+
+def _changed(saved, names, change):
+    """The checkpoint with these weights changed, and what the optimizer keeps for each."""
+    out = {**saved, "model": {**saved["model"], **{name: change(saved["model"][name]) for name in names}}}
+    if "optimizer" in saved:
+        order = [name for name, _ in Pilot().named_parameters()]
+        state = dict(saved["optimizer"]["state"])
+        for k in (order.index(name) for name in names):
+            if k in state:
+                state[k] = {key: change(value) if value.ndim > 1 else value for key, value in state[k].items()}
+        out["optimizer"] = {**saved["optimizer"], "state": state}
+    return out
+
+
+def _with_marks(saved):
+    names = ("actor.eye.0.weight", "critic.eye.0.weight")
+    layers = saved["model"][names[0]].shape[1]
+    if layers == EYE_LAYERS:
+        return saved
+    if (layers, EYE_LAYERS) != (1, 2):
+        raise ValueError(f"the saved network is for another camera: its picture has {layers} layers, not {EYE_LAYERS}")
+    return _changed(saved, names, lambda weight: torch.cat([weight, torch.zeros_like(weight)], 1))
+
+
+def _with_numbers(saved):
     model = saved["model"]
     old = model["obs_mean"].shape[0]
     if old == OBS_DIM:
         return saved
     if old not in OLDER:
-        raise ValueError(f"the saved network takes {old} numbers, not {OBS_DIM}")
+        raise ValueError(f"the saved network is for another drone: it takes {old} numbers, not {OBS_DIM}")
 
     def widened(weight, value=0.0):
         for k in OLDER[old]:
             weight = torch.cat([weight[..., :k], weight.new_full((*weight.shape[:-1], 1), value), weight[..., k:]], -1)
         return weight
 
-    firsts = ("actor.first.weight", "critic.first.weight")
-    model = {**model, "obs_mean": widened(model["obs_mean"]), "obs_var": widened(model["obs_var"], 1.0),
-             **{name: widened(model[name]) for name in firsts}}
-    out = {**saved, "model": model}
-    if "optimizer" in saved:
-        names = [name for name, _ in Pilot().named_parameters()]
-        state = dict(saved["optimizer"]["state"])
-        for k in (names.index(name) for name in firsts):
-            if k in state:
-                state[k] = {key: widened(value) if value.ndim == 2 else value for key, value in state[k].items()}
-        out["optimizer"] = {**saved["optimizer"], "state": state}
-    return out
+    model = {**model, "obs_mean": widened(model["obs_mean"]), "obs_var": widened(model["obs_var"], 1.0)}
+    return _changed({**saved, "model": model}, ("actor.first.weight", "critic.first.weight"), widened)
 
 
 class Pilot(nn.Module):
@@ -136,7 +160,7 @@ class Pilot(nn.Module):
         scaled = ((obs - self.obs_mean) / (self.obs_var + 1e-4).sqrt()).clamp(-10, 10)
         # Distances are already 0..1 and stay as they are: in an empty world they hardly
         # vary, so scaling them would blow up the first readings of an obstacle.
-        return torch.cat([scaled[..., :LASERS_FROM], obs[..., LASERS_FROM:]], dim=-1)
+        return torch.cat([scaled[..., :PLAIN_FROM], obs[..., PLAIN_FROM:]], dim=-1)
 
     def blank(self, n: int):
         """What ``n`` drones remember at the start of a flight: nothing. For each, the
